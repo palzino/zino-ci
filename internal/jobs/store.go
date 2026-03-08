@@ -15,26 +15,49 @@ import (
 type Status string
 
 const (
-	StatusPlanned  Status = "planned"
-	StatusNoOp     Status = "no-op"
-	StatusRejected Status = "rejected"
+	StatusPlanned   Status = "planned"
+	StatusRunning   Status = "running"
+	StatusSucceeded Status = "succeeded"
+	StatusFailed    Status = "failed"
+	StatusNoOp      Status = "no-op"
+	StatusRejected  Status = "rejected"
+)
+
+type StepStatus string
+
+const (
+	StepSucceeded StepStatus = "succeeded"
+	StepFailed    StepStatus = "failed"
 )
 
 type Job struct {
-	ID            string    `json:"id"`
-	Trigger       string    `json:"trigger"`
-	Repo          string    `json:"repo"`
-	Ref           string    `json:"ref"`
-	Before        string    `json:"before,omitempty"`
-	After         string    `json:"after,omitempty"`
-	Status        Status    `json:"status"`
-	Message       string    `json:"message,omitempty"`
-	ChangedPaths  []string  `json:"changed_paths,omitempty"`
-	Targets       []string  `json:"targets,omitempty"`
-	Checkouts     []string  `json:"checkouts,omitempty"`
-	RolloutGroups []string  `json:"rollout_groups,omitempty"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID                 string    `json:"id"`
+	Trigger            string    `json:"trigger"`
+	Repo               string    `json:"repo"`
+	Ref                string    `json:"ref"`
+	Before             string    `json:"before,omitempty"`
+	After              string    `json:"after,omitempty"`
+	Status             Status    `json:"status"`
+	Message            string    `json:"message,omitempty"`
+	ChangedPaths       []string  `json:"changed_paths,omitempty"`
+	Targets            []string  `json:"targets,omitempty"`
+	Checkouts          []string  `json:"checkouts,omitempty"`
+	RolloutGroups      []string  `json:"rollout_groups,omitempty"`
+	ExecutionStartedAt time.Time `json:"execution_started_at,omitempty"`
+	ExecutionEndedAt   time.Time `json:"execution_ended_at,omitempty"`
+	Steps              []Step    `json:"steps,omitempty"`
+	CreatedAt          time.Time `json:"created_at"`
+	UpdatedAt          time.Time `json:"updated_at"`
+}
+
+type Step struct {
+	Name       string     `json:"name"`
+	Scope      string     `json:"scope,omitempty"`
+	Command    string     `json:"command,omitempty"`
+	Status     StepStatus `json:"status"`
+	Output     string     `json:"output,omitempty"`
+	StartedAt  time.Time  `json:"started_at"`
+	FinishedAt time.Time  `json:"finished_at"`
 }
 
 type Store struct {
@@ -91,6 +114,30 @@ func (s *Store) Get(id string) (Job, bool) {
 	}
 
 	return Job{}, false
+}
+
+func (s *Store) Update(id string, mutate func(*Job) error) (Job, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for i := range s.jobs {
+		if s.jobs[i].ID != id {
+			continue
+		}
+
+		if err := mutate(&s.jobs[i]); err != nil {
+			return Job{}, err
+		}
+		s.jobs[i].UpdatedAt = time.Now().UTC()
+
+		if err := s.saveLocked(); err != nil {
+			return Job{}, err
+		}
+
+		return s.jobs[i], nil
+	}
+
+	return Job{}, fmt.Errorf("job %q not found", id)
 }
 
 func (s *Store) load() error {

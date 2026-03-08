@@ -16,9 +16,14 @@ type Server struct {
 	cfg          *config.Config
 	webhookToken string
 	jobStore     *jobs.Store
+	executor     executor
 	mux          *http.ServeMux
 	indexTmpl    *template.Template
 	detailTmpl   *template.Template
+}
+
+type executor interface {
+	Start(jobID string, plan planner.Plan)
 }
 
 type indexView struct {
@@ -28,21 +33,25 @@ type indexView struct {
 }
 
 type dashboardStats struct {
-	Total    int
-	Planned  int
-	NoOp     int
-	Rejected int
+	Total     int
+	Planned   int
+	Running   int
+	Succeeded int
+	Failed    int
+	NoOp      int
+	Rejected  int
 }
 
 type detailView struct {
 	Job jobs.Job
 }
 
-func NewServer(cfg *config.Config, webhookToken string, jobStore *jobs.Store) *Server {
+func NewServer(cfg *config.Config, webhookToken string, jobStore *jobs.Store, exec executor) *Server {
 	s := &Server{
 		cfg:          cfg,
 		webhookToken: webhookToken,
 		jobStore:     jobStore,
+		executor:     exec,
 		mux:          http.NewServeMux(),
 		indexTmpl:    template.Must(template.New("index").Parse(indexTemplate)),
 		detailTmpl:   template.Must(template.New("detail").Parse(detailTemplate)),
@@ -169,6 +178,10 @@ func (s *Server) handleGiteaWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.executor != nil && jobStatus == jobs.StatusPlanned {
+		s.executor.Start(job.ID, plan)
+	}
+
 	writeJSON(w, http.StatusAccepted, job)
 }
 
@@ -178,6 +191,12 @@ func buildStats(items []jobs.Job) dashboardStats {
 		switch job.Status {
 		case jobs.StatusPlanned:
 			stats.Planned++
+		case jobs.StatusRunning:
+			stats.Running++
+		case jobs.StatusSucceeded:
+			stats.Succeeded++
+		case jobs.StatusFailed:
+			stats.Failed++
 		case jobs.StatusNoOp:
 			stats.NoOp++
 		case jobs.StatusRejected:
@@ -212,6 +231,9 @@ const indexTemplate = `<!doctype html>
       --line: #d9d0c0;
       --accent: #0f766e;
       --planned: #0f766e;
+      --running: #155eef;
+      --succeeded: #067647;
+      --failed: #b42318;
       --noop: #9a6700;
       --rejected: #b42318;
     }
@@ -306,6 +328,9 @@ const indexTemplate = `<!doctype html>
       background: rgba(26,28,24,0.08);
     }
     .status-planned { color: var(--planned); background: rgba(15,118,110,0.12); }
+    .status-running { color: var(--running); background: rgba(21,94,239,0.12); }
+    .status-succeeded { color: var(--succeeded); background: rgba(6,118,71,0.12); }
+    .status-failed { color: var(--failed); background: rgba(180,35,24,0.12); }
     .status-no-op { color: var(--noop); background: rgba(154,103,0,0.13); }
     .status-rejected { color: var(--rejected); background: rgba(180,35,24,0.12); }
     code {
@@ -357,6 +382,9 @@ const indexTemplate = `<!doctype html>
     <section class="cards">
       <article class="card"><h2>Total Jobs</h2><strong>{{.Stats.Total}}</strong></article>
       <article class="card"><h2>Planned</h2><strong>{{.Stats.Planned}}</strong></article>
+      <article class="card"><h2>Running</h2><strong>{{.Stats.Running}}</strong></article>
+      <article class="card"><h2>Succeeded</h2><strong>{{.Stats.Succeeded}}</strong></article>
+      <article class="card"><h2>Failed</h2><strong>{{.Stats.Failed}}</strong></article>
       <article class="card"><h2>No-op</h2><strong>{{.Stats.NoOp}}</strong></article>
       <article class="card"><h2>Rejected</h2><strong>{{.Stats.Rejected}}</strong></article>
     </section>
@@ -463,6 +491,8 @@ const detailTemplate = `<!doctype html>
         <dt>Repo</dt><dd>{{.Job.Repo}}</dd>
         <dt>Ref</dt><dd><code>{{.Job.Ref}}</code></dd>
         <dt>Created</dt><dd>{{.Job.CreatedAt.Format "2006-01-02 15:04:05 MST"}}</dd>
+        <dt>Started</dt><dd>{{if .Job.ExecutionStartedAt.IsZero}}Not started{{else}}{{.Job.ExecutionStartedAt.Format "2006-01-02 15:04:05 MST"}}{{end}}</dd>
+        <dt>Finished</dt><dd>{{if .Job.ExecutionEndedAt.IsZero}}Not finished{{else}}{{.Job.ExecutionEndedAt.Format "2006-01-02 15:04:05 MST"}}{{end}}</dd>
         <dt>Message</dt><dd>{{.Job.Message}}</dd>
       </dl>
 
@@ -477,6 +507,19 @@ const detailTemplate = `<!doctype html>
 
       <h2>Changed Paths</h2>
       <ul>{{range .Job.ChangedPaths}}<li><code>{{.}}</code></li>{{else}}<li>None</li>{{end}}</ul>
+
+      <h2>Steps</h2>
+      <ul>
+        {{range .Job.Steps}}
+        <li>
+          <strong>{{.Name}}</strong> on <code>{{.Scope}}</code> ({{.Status}})
+          <div><code>{{.Command}}</code></div>
+          {{if .Output}}<pre style="white-space: pre-wrap; background: #f6f1e7; padding: 0.75rem; border-radius: 12px; overflow-x: auto;">{{.Output}}</pre>{{end}}
+        </li>
+        {{else}}
+        <li>No steps recorded</li>
+        {{end}}
+      </ul>
     </section>
   </main>
 </body>

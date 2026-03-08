@@ -8,6 +8,7 @@ import (
 
 	"zino-ci/internal/api"
 	"zino-ci/internal/config"
+	"zino-ci/internal/deploy"
 	"zino-ci/internal/jobs"
 )
 
@@ -30,6 +31,8 @@ func main() {
 		log.Fatalf("create job store: %v", err)
 	}
 
+	engine := deploy.NewEngine(cfg, jobStore, deploy.SSHRunner{})
+
 	log.Printf(
 		"starting zino-ci on %s with %d hosts, %d repos, %d checkouts, %d targets",
 		cfg.Server.ListenAddress,
@@ -39,7 +42,7 @@ func main() {
 		len(cfg.Targets),
 	)
 
-	server := api.NewServer(cfg, webhookToken, jobStore)
+	server := api.NewServer(cfg, webhookToken, jobStore, engine)
 	if err := http.ListenAndServe(cfg.Server.ListenAddress, server.Handler()); err != nil {
 		log.Fatalf("serve: %v", err)
 	}

@@ -24,7 +24,7 @@ func TestWebhookCreatesPlannedJob(t *testing.T) {
 		t.Fatalf("jobs.NewStore() error = %v", err)
 	}
 
-	server := NewServer(cfg, "test-token", store)
+	server := NewServer(cfg, "test-token", store, nil)
 	body := map[string]any{
 		"ref": "refs/heads/main",
 		"repository": map[string]any{
@@ -87,7 +87,7 @@ func TestDashboardRendersStoredJobs(t *testing.T) {
 		t.Fatalf("store.Create() error = %v", err)
 	}
 
-	server := NewServer(cfg, "test-token", store)
+	server := NewServer(cfg, "test-token", store, nil)
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	rec := httptest.NewRecorder()
 
