@@ -2,8 +2,9 @@ server:
   listen_address: ":8080"
 
 auth:
-  webhook_header: X-Zino-Deploy-Token
+  webhook_header: Authorization
   webhook_token_env: ZINO_DEPLOY_TOKEN
+  webhook_token_prefix: Bearer
 
 hosts:
   external-docker-host:

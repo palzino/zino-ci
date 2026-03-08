@@ -12,12 +12,23 @@ func TestLoadCurrentConfig(t *testing.T) {
 		t.Fatalf("Load() error = %v", err)
 	}
 
-	if got := cfg.Auth.WebhookHeader; got != "X-Zino-Deploy-Token" {
+	if got := cfg.Auth.WebhookHeader; got != "Authorization" {
 		t.Fatalf("unexpected webhook header %q", got)
 	}
 
 	if got := cfg.Targets["completed-download-script"].Executor; got != "file-sync" {
 		t.Fatalf("unexpected completed-download-script executor %q", got)
+	}
+}
+
+func TestWebhookTokenMatchesSupportsBearerPrefix(t *testing.T) {
+	cfg, err := Load(filepath.Join("..", "..", "config.yml"))
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+
+	if !cfg.WebhookTokenMatches("Bearer token-123", "token-123") {
+		t.Fatal("expected bearer-prefixed token to match")
 	}
 }
 

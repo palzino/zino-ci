@@ -114,7 +114,7 @@ func (s *Server) handleGiteaWebhook(w http.ResponseWriter, r *http.Request) {
 	if got := r.Header.Get(s.cfg.Auth.WebhookHeader); got == "" {
 		http.Error(w, "missing webhook token header", http.StatusUnauthorized)
 		return
-	} else if got != s.webhookToken {
+	} else if !s.cfg.WebhookTokenMatches(got, s.webhookToken) {
 		http.Error(w, "invalid webhook token", http.StatusUnauthorized)
 		return
 	}

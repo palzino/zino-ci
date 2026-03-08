@@ -33,8 +33,9 @@ type ServerConfig struct {
 }
 
 type AuthConfig struct {
-	WebhookHeader   string `yaml:"webhook_header"`
-	WebhookTokenEnv string `yaml:"webhook_token_env"`
+	WebhookHeader      string `yaml:"webhook_header"`
+	WebhookTokenEnv    string `yaml:"webhook_token_env"`
+	WebhookTokenPrefix string `yaml:"webhook_token_prefix"`
 }
 
 type Host struct {
@@ -116,6 +117,22 @@ func (c *Config) WebhookToken() (string, error) {
 	}
 
 	return value, nil
+}
+
+func (c *Config) WebhookTokenMatches(headerValue, token string) bool {
+	headerValue = strings.TrimSpace(headerValue)
+	token = strings.TrimSpace(token)
+
+	if headerValue == "" || token == "" {
+		return false
+	}
+
+	if headerValue == token {
+		return true
+	}
+
+	prefix := strings.TrimSpace(c.Auth.WebhookTokenPrefix)
+	return prefix != "" && headerValue == prefix+" "+token
 }
 
 func (c *Config) applyDefaults() {

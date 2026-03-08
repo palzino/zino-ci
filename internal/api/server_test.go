@@ -44,7 +44,7 @@ func TestWebhookCreatesPlannedJob(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/webhooks/gitea", bytes.NewReader(payload))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(cfg.Auth.WebhookHeader, "test-token")
+	req.Header.Set(cfg.Auth.WebhookHeader, "Bearer test-token")
 
 	rec := httptest.NewRecorder()
 	server.Handler().ServeHTTP(rec, req)
