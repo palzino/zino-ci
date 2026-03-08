@@ -63,6 +63,7 @@ type Target struct {
 	Service           string         `yaml:"service"`
 	Workdir           string         `yaml:"workdir"`
 	WatchPaths        []string       `yaml:"watch_paths"`
+	IgnorePaths       []string       `yaml:"ignore_paths"`
 	Steps             []string       `yaml:"steps"`
 	BuildSteps        []string       `yaml:"build_steps"`
 	DeploySteps       []string       `yaml:"deploy_steps"`

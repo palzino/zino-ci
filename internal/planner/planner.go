@@ -147,7 +147,7 @@ func matchedTargets(cfg *config.Config, repoKey string, changedPaths []string) [
 			continue
 		}
 
-		if matchesAnyPath(target.WatchPaths, changedPaths) {
+		if matchesTargetPaths(target.WatchPaths, target.IgnorePaths, changedPaths) {
 			matches = append(matches, name)
 		}
 	}
@@ -197,16 +197,28 @@ func uniqueCheckouts(cfg *config.Config, targets []string) []string {
 	return checkouts
 }
 
-func matchesAnyPath(patterns, changedPaths []string) bool {
-	if len(patterns) == 0 || len(changedPaths) == 0 {
+func matchesTargetPaths(includePatterns, ignorePatterns, changedPaths []string) bool {
+	if len(includePatterns) == 0 || len(changedPaths) == 0 {
 		return false
 	}
 
 	for _, changedPath := range changedPaths {
-		for _, pattern := range patterns {
-			if matchPattern(pattern, changedPath) {
-				return true
-			}
+		if !matchesPath(includePatterns, changedPath) {
+			continue
+		}
+		if matchesPath(ignorePatterns, changedPath) {
+			continue
+		}
+		return true
+	}
+
+	return false
+}
+
+func matchesPath(patterns []string, changedPath string) bool {
+	for _, pattern := range patterns {
+		if matchPattern(pattern, changedPath) {
+			return true
 		}
 	}
 

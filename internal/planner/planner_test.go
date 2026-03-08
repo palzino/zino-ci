@@ -54,3 +54,27 @@ func TestPlanGiteaPushReturnsNoTargetsForUnmatchedPaths(t *testing.T) {
 		t.Fatalf("expected no matched targets, got %#v", plan.Targets)
 	}
 }
+
+func TestPlanGiteaPushIgnoresDeploymentProcedureDocs(t *testing.T) {
+	cfg, err := config.Load(filepath.Join("..", "..", "config.yml"))
+	if err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+
+	plan, err := PlanGiteaPush(cfg, GiteaPushPayload{
+		Ref: "refs/heads/pgsql",
+		Repository: GiteaRepository{
+			Name: "ZinoHub",
+		},
+		Commits: []GiteaCommit{
+			{Modified: []string{"stack/downloading/x-downloader-api/deployment-procecdure.md"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlanGiteaPush() error = %v", err)
+	}
+
+	if len(plan.Targets) != 0 {
+		t.Fatalf("expected ignored deployment doc to produce no targets, got %#v", plan.Targets)
+	}
+}

@@ -108,6 +108,9 @@ targets:
     workdir: /root/zinohub/zinohub
     watch_paths:
       - zinohub/**
+    ignore_paths:
+      - zinohub/deployment-procecdure.md
+      - zinohub/deployment-procedure.md
     build_steps:
       - go build -o temp .
     deploy_steps:
@@ -123,6 +126,9 @@ targets:
     workdir: /root/zinohub/stack/downloading/x-downloader-api
     watch_paths:
       - stack/downloading/x-downloader-api/**
+    ignore_paths:
+      - stack/downloading/x-downloader-api/deployment-procecdure.md
+      - stack/downloading/x-downloader-api/deployment-procedure.md
     build_steps:
       - go build -o temp .
     deploy_steps:
@@ -138,6 +144,9 @@ targets:
     workdir: /home/nino/zinohub/stack/downloading/download-webhook-api
     watch_paths:
       - stack/downloading/download-webhook-api/**
+    ignore_paths:
+      - stack/downloading/download-webhook-api/deployment-procecdure.md
+      - stack/downloading/download-webhook-api/deployment-procedure.md
     build_steps:
       - go build -o temp .
     deploy_steps:
@@ -153,6 +162,9 @@ targets:
     workdir: /home/nino/zinohub/stack/downloading/on-complete-script
     watch_paths:
       - stack/downloading/on-complete-script/**
+    ignore_paths:
+      - stack/downloading/on-complete-script/deployment-procecdure.md
+      - stack/downloading/on-complete-script/deployment-procedure.md
     files:
       - source: completed_download_script.py
         destination: /home/nino/msg2.py
