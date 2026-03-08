@@ -16,6 +16,8 @@
 coverage.*
 *.coverprofile
 profile.cov
+.gocache
+.gomodcache
 
 # Dependency directories (remove the comment below to include it)
 # vendor/
@@ -23,6 +25,9 @@ profile.cov
 # Go workspace file
 go.work
 go.work.sum
+.gocache/
+.gomodcache/
+.data/
 
 # env file
 .env

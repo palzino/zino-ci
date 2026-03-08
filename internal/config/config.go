@@ -1,0 +1,289 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+var supportedExecutors = map[string]struct{}{
+	"docker-compose": {},
+	"openrc-build":   {},
+	"systemd-build":  {},
+	"git-compose":    {},
+	"nginx-git":      {},
+	"file-sync":      {},
+}
+
+type Config struct {
+	Server        ServerConfig            `yaml:"server"`
+	Auth          AuthConfig              `yaml:"auth"`
+	Hosts         map[string]Host         `yaml:"hosts"`
+	Repos         map[string]Repo         `yaml:"repos"`
+	Checkouts     map[string]Checkout     `yaml:"checkouts"`
+	Targets       map[string]Target       `yaml:"targets"`
+	RolloutGroups map[string]RolloutGroup `yaml:"rollout_groups"`
+}
+
+type ServerConfig struct {
+	ListenAddress string `yaml:"listen_address"`
+}
+
+type AuthConfig struct {
+	WebhookHeader   string `yaml:"webhook_header"`
+	WebhookTokenEnv string `yaml:"webhook_token_env"`
+}
+
+type Host struct {
+	Address      string   `yaml:"address"`
+	Transport    string   `yaml:"transport"`
+	User         string   `yaml:"user"`
+	Capabilities []string `yaml:"capabilities"`
+}
+
+type Repo struct {
+	Provider    string   `yaml:"provider"`
+	Name        string   `yaml:"name"`
+	AllowedRefs []string `yaml:"allowed_refs"`
+}
+
+type Checkout struct {
+	Repo string `yaml:"repo"`
+	Host string `yaml:"host"`
+	Cwd  string `yaml:"cwd"`
+}
+
+type Target struct {
+	Checkout          string         `yaml:"checkout"`
+	Executor          string         `yaml:"executor"`
+	Service           string         `yaml:"service"`
+	Workdir           string         `yaml:"workdir"`
+	WatchPaths        []string       `yaml:"watch_paths"`
+	Steps             []string       `yaml:"steps"`
+	BuildSteps        []string       `yaml:"build_steps"`
+	DeploySteps       []string       `yaml:"deploy_steps"`
+	ServiceControl    ServiceControl `yaml:"service_control"`
+	Files             []FileSync     `yaml:"files"`
+	ConfigTestCommand string         `yaml:"config_test_command"`
+	ReloadCommand     string         `yaml:"reload_command"`
+	ComposeFile       string         `yaml:"compose_file"`
+	AllowedServices   []string       `yaml:"allowed_services"`
+}
+
+type ServiceControl struct {
+	Stop  string `yaml:"stop"`
+	Start string `yaml:"start"`
+}
+
+type FileSync struct {
+	Source      string `yaml:"source"`
+	Destination string `yaml:"destination"`
+	Mode        string `yaml:"mode"`
+}
+
+type RolloutGroup struct {
+	Repo    string   `yaml:"repo"`
+	Ref     string   `yaml:"ref"`
+	Targets []string `yaml:"targets"`
+}
+
+func Load(path string) (*Config, error) {
+	payload, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read config: %w", err)
+	}
+
+	var cfg Config
+	if err := yaml.Unmarshal(payload, &cfg); err != nil {
+		return nil, fmt.Errorf("parse yaml: %w", err)
+	}
+
+	cfg.applyDefaults()
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+
+	return &cfg, nil
+}
+
+func (c *Config) WebhookToken() (string, error) {
+	value := strings.TrimSpace(os.Getenv(c.Auth.WebhookTokenEnv))
+	if value == "" {
+		return "", fmt.Errorf("environment variable %s is required for webhook auth", c.Auth.WebhookTokenEnv)
+	}
+
+	return value, nil
+}
+
+func (c *Config) applyDefaults() {
+	if c.Server.ListenAddress == "" {
+		c.Server.ListenAddress = ":8080"
+	}
+}
+
+func (c *Config) Validate() error {
+	var problems []string
+
+	if strings.TrimSpace(c.Server.ListenAddress) == "" {
+		problems = append(problems, "server.listen_address is required")
+	}
+
+	if strings.TrimSpace(c.Auth.WebhookHeader) == "" {
+		problems = append(problems, "auth.webhook_header is required")
+	}
+
+	if strings.TrimSpace(c.Auth.WebhookTokenEnv) == "" {
+		problems = append(problems, "auth.webhook_token_env is required")
+	}
+
+	if len(c.Hosts) == 0 {
+		problems = append(problems, "at least one host is required")
+	}
+	for name, host := range c.Hosts {
+		if strings.TrimSpace(host.Address) == "" {
+			problems = append(problems, fmt.Sprintf("hosts.%s.address is required", name))
+		}
+		if strings.TrimSpace(host.Transport) == "" {
+			problems = append(problems, fmt.Sprintf("hosts.%s.transport is required", name))
+		}
+		if strings.TrimSpace(host.User) == "" {
+			problems = append(problems, fmt.Sprintf("hosts.%s.user is required", name))
+		}
+	}
+
+	if len(c.Repos) == 0 {
+		problems = append(problems, "at least one repo is required")
+	}
+	for name, repo := range c.Repos {
+		if strings.TrimSpace(repo.Provider) == "" {
+			problems = append(problems, fmt.Sprintf("repos.%s.provider is required", name))
+		}
+		if strings.TrimSpace(repo.Name) == "" {
+			problems = append(problems, fmt.Sprintf("repos.%s.name is required", name))
+		}
+		if len(repo.AllowedRefs) == 0 {
+			problems = append(problems, fmt.Sprintf("repos.%s.allowed_refs must not be empty", name))
+		}
+	}
+
+	if len(c.Checkouts) == 0 {
+		problems = append(problems, "at least one checkout is required")
+	}
+	for name, checkout := range c.Checkouts {
+		if _, ok := c.Repos[checkout.Repo]; !ok {
+			problems = append(problems, fmt.Sprintf("checkouts.%s.repo references unknown repo %q", name, checkout.Repo))
+		}
+		if _, ok := c.Hosts[checkout.Host]; !ok {
+			problems = append(problems, fmt.Sprintf("checkouts.%s.host references unknown host %q", name, checkout.Host))
+		}
+		if strings.TrimSpace(checkout.Cwd) == "" {
+			problems = append(problems, fmt.Sprintf("checkouts.%s.cwd is required", name))
+		}
+	}
+
+	if len(c.Targets) == 0 {
+		problems = append(problems, "at least one target is required")
+	}
+	for name, target := range c.Targets {
+		if _, ok := c.Checkouts[target.Checkout]; !ok {
+			problems = append(problems, fmt.Sprintf("targets.%s.checkout references unknown checkout %q", name, target.Checkout))
+		}
+		if _, ok := supportedExecutors[target.Executor]; !ok {
+			problems = append(problems, fmt.Sprintf("targets.%s.executor %q is not supported", name, target.Executor))
+		}
+		if len(target.WatchPaths) == 0 {
+			problems = append(problems, fmt.Sprintf("targets.%s.watch_paths must not be empty", name))
+		}
+
+		switch target.Executor {
+		case "docker-compose":
+			if strings.TrimSpace(target.Workdir) == "" {
+				problems = append(problems, fmt.Sprintf("targets.%s.workdir is required for docker-compose", name))
+			}
+			if len(target.Steps) == 0 {
+				problems = append(problems, fmt.Sprintf("targets.%s.steps must not be empty for docker-compose", name))
+			}
+		case "openrc-build":
+			problems = append(problems, validateBuildTarget(name, target, "openrc-build")...)
+		case "systemd-build":
+			problems = append(problems, validateBuildTarget(name, target, "systemd-build")...)
+			if strings.TrimSpace(target.ServiceControl.Stop) == "" {
+				problems = append(problems, fmt.Sprintf("targets.%s.service_control.stop is required for systemd-build", name))
+			}
+			if strings.TrimSpace(target.ServiceControl.Start) == "" {
+				problems = append(problems, fmt.Sprintf("targets.%s.service_control.start is required for systemd-build", name))
+			}
+		case "git-compose":
+			if strings.TrimSpace(target.ComposeFile) == "" {
+				problems = append(problems, fmt.Sprintf("targets.%s.compose_file is required for git-compose", name))
+			}
+			if len(target.AllowedServices) == 0 {
+				problems = append(problems, fmt.Sprintf("targets.%s.allowed_services must not be empty for git-compose", name))
+			}
+		case "nginx-git":
+			if strings.TrimSpace(target.ConfigTestCommand) == "" {
+				problems = append(problems, fmt.Sprintf("targets.%s.config_test_command is required for nginx-git", name))
+			}
+			if strings.TrimSpace(target.ReloadCommand) == "" {
+				problems = append(problems, fmt.Sprintf("targets.%s.reload_command is required for nginx-git", name))
+			}
+		case "file-sync":
+			if len(target.Files) == 0 {
+				problems = append(problems, fmt.Sprintf("targets.%s.files must not be empty for file-sync", name))
+			}
+			for i, file := range target.Files {
+				if strings.TrimSpace(file.Source) == "" {
+					problems = append(problems, fmt.Sprintf("targets.%s.files[%d].source is required", name, i))
+				}
+				if strings.TrimSpace(file.Destination) == "" {
+					problems = append(problems, fmt.Sprintf("targets.%s.files[%d].destination is required", name, i))
+				}
+			}
+		}
+	}
+
+	for name, group := range c.RolloutGroups {
+		if _, ok := c.Repos[group.Repo]; !ok {
+			problems = append(problems, fmt.Sprintf("rollout_groups.%s.repo references unknown repo %q", name, group.Repo))
+		}
+		if strings.TrimSpace(group.Ref) == "" {
+			problems = append(problems, fmt.Sprintf("rollout_groups.%s.ref is required", name))
+		}
+		if len(group.Targets) == 0 {
+			problems = append(problems, fmt.Sprintf("rollout_groups.%s.targets must not be empty", name))
+		}
+		for _, targetName := range group.Targets {
+			if _, ok := c.Targets[targetName]; !ok {
+				problems = append(problems, fmt.Sprintf("rollout_groups.%s.targets references unknown target %q", name, targetName))
+			}
+		}
+	}
+
+	if len(problems) > 0 {
+		return errors.New(strings.Join(problems, "; "))
+	}
+
+	return nil
+}
+
+func validateBuildTarget(name string, target Target, executor string) []string {
+	var problems []string
+
+	if strings.TrimSpace(target.Service) == "" {
+		problems = append(problems, fmt.Sprintf("targets.%s.service is required for %s", name, executor))
+	}
+	if strings.TrimSpace(target.Workdir) == "" {
+		problems = append(problems, fmt.Sprintf("targets.%s.workdir is required for %s", name, executor))
+	}
+	if len(target.BuildSteps) == 0 {
+		problems = append(problems, fmt.Sprintf("targets.%s.build_steps must not be empty for %s", name, executor))
+	}
+	if len(target.DeploySteps) == 0 {
+		problems = append(problems, fmt.Sprintf("targets.%s.deploy_steps must not be empty for %s", name, executor))
+	}
+
+	return problems
+}

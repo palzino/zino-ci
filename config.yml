@@ -1,0 +1,193 @@
+server:
+  listen_address: ":8080"
+
+auth:
+  webhook_header: X-Zino-Deploy-Token
+  webhook_token_env: ZINO_DEPLOY_TOKEN
+
+hosts:
+  external-docker-host:
+    address: 192.168.1.16
+    transport: ssh
+    user: root
+    capabilities: [git, docker-compose, docker]
+
+  alpine-zinohub:
+    address: 192.168.0.33
+    transport: ssh
+    user: root
+    capabilities: [git, openrc, script]
+
+  ubuntu-qbit:
+    address: 192.168.2.10
+    transport: ssh
+    user: nino
+    capabilities: [git, systemd, script]
+
+  nginx:
+    address: 192.168.1.246
+    transport: ssh
+    user: root
+    capabilities: [git, nginx, certbot]
+
+  obs-a:
+    address: 192.168.0.243
+    transport: ssh
+    user: root
+    capabilities: [git, docker-compose]
+
+repos:
+  marketplays:
+    provider: gitea
+    name: marketplays
+    allowed_refs:
+      - main
+
+  zinohub:
+    provider: gitea
+    name: ZinoHub
+    allowed_refs:
+      - main
+
+  nginx-config:
+    provider: gitea
+    name: nginx-config
+    allowed_refs:
+      - main
+
+  obs:
+    provider: github
+    name: obs
+    allowed_refs:
+      - main
+
+checkouts:
+  marketplays-prod:
+    repo: marketplays
+    host: external-docker-host
+    cwd: /root/marketplays
+
+  zinohub-alpine:
+    repo: zinohub
+    host: alpine-zinohub
+    cwd: /root/zinohub
+
+  zinohub-ubuntu:
+    repo: zinohub
+    host: ubuntu-qbit
+    cwd: /home/nino/zinohub
+
+  nginx-proxy:
+    repo: nginx-config
+    host: nginx
+    cwd: /etc/nginx/conf.d
+
+  obs-stack:
+    repo: obs
+    host: obs-a
+    cwd: /root/monitoring
+
+targets:
+  marketplays:
+    checkout: marketplays-prod
+    executor: docker-compose
+    workdir: /root/marketplays
+    watch_paths:
+      - "**"
+    steps:
+      - docker-compose pull
+      - docker-compose down
+      - docker-compose up -d
+
+  zinohub:
+    checkout: zinohub-alpine
+    executor: openrc-build
+    service: zinohub
+    workdir: /root/zinohub/zinohub
+    watch_paths:
+      - zinohub/**
+    build_steps:
+      - go build -o temp .
+    deploy_steps:
+      - service zinohub stop
+      - mv zinohub zinohub.backup
+      - mv temp zinohub
+      - service zinohub start
+
+  x-downloader-api:
+    checkout: zinohub-alpine
+    executor: openrc-build
+    service: download-api-go
+    workdir: /root/zinohub/stack/downloading/x-downloader-api
+    watch_paths:
+      - stack/downloading/x-downloader-api/**
+    build_steps:
+      - go build -o temp .
+    deploy_steps:
+      - service download-api-go stop
+      - mv download-api-go download-api-go.backup
+      - mv temp download-api-go
+      - service download-api-go start
+
+  broker-api:
+    checkout: zinohub-ubuntu
+    executor: systemd-build
+    service: broker.service
+    workdir: /home/nino/zinohub/stack/downloading/download-webhook-api
+    watch_paths:
+      - stack/downloading/download-webhook-api/**
+    build_steps:
+      - go build -o temp .
+    deploy_steps:
+      - mv download-webhook-api download-webhook-api.backup
+      - mv temp download-webhook-api
+    service_control:
+      stop: sudo systemctl stop broker.service
+      start: sudo systemctl start broker.service
+
+  completed-download-script:
+    checkout: zinohub-ubuntu
+    executor: file-sync
+    workdir: /home/nino/zinohub/stack/downloading/on-complete-script
+    watch_paths:
+      - stack/downloading/on-complete-script/**
+    files:
+      - source: completed_download_script.py
+        destination: /home/nino/msg2.py
+        mode: a+x
+
+  nginx-reload:
+    checkout: nginx-proxy
+    executor: nginx-git
+    watch_paths:
+      - "**"
+    config_test_command: nginx -t
+    reload_command: service nginx restart
+
+  obs-prometheus:
+    checkout: obs-stack
+    executor: git-compose
+    watch_paths:
+      - docker-compose.yml
+      - alloy/**
+      - grafana/**
+      - loki/**
+      - prometheus/**
+      - tempo/**
+    compose_file: docker-compose.yml
+    allowed_services:
+      - prometheus
+      - alloy
+      - grafana
+      - loki
+      - tempo
+
+rollout_groups:
+  zinohub-main:
+    repo: zinohub
+    ref: main
+    targets:
+      - zinohub
+      - x-downloader-api
+      - broker-api
+      - completed-download-script

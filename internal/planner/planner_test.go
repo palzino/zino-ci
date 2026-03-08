@@ -1,0 +1,56 @@
+package planner
+
+import (
+	"path/filepath"
+	"testing"
+
+	"zino-ci/internal/config"
+)
+
+func TestPlanGiteaPushMatchesScopedTargets(t *testing.T) {
+	cfg, err := config.Load(filepath.Join("..", "..", "config.yml"))
+	if err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+
+	plan, err := PlanGiteaPush(cfg, GiteaPushPayload{
+		Ref: "refs/heads/main",
+		Repository: GiteaRepository{
+			Name: "ZinoHub",
+		},
+		Commits: []GiteaCommit{
+			{Modified: []string{"stack/downloading/x-downloader-api/main.go"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlanGiteaPush() error = %v", err)
+	}
+
+	if len(plan.Targets) != 1 || plan.Targets[0] != "x-downloader-api" {
+		t.Fatalf("unexpected targets: %#v", plan.Targets)
+	}
+}
+
+func TestPlanGiteaPushReturnsNoTargetsForUnmatchedPaths(t *testing.T) {
+	cfg, err := config.Load(filepath.Join("..", "..", "config.yml"))
+	if err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+
+	plan, err := PlanGiteaPush(cfg, GiteaPushPayload{
+		Ref: "refs/heads/main",
+		Repository: GiteaRepository{
+			Name: "ZinoHub",
+		},
+		Commits: []GiteaCommit{
+			{Modified: []string{"README.md"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlanGiteaPush() error = %v", err)
+	}
+
+	if len(plan.Targets) != 0 {
+		t.Fatalf("expected no matched targets, got %#v", plan.Targets)
+	}
+}

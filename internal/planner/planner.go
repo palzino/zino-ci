@@ -1,0 +1,232 @@
+package planner
+
+import (
+	"fmt"
+	"path"
+	"slices"
+	"sort"
+	"strings"
+
+	"zino-ci/internal/config"
+)
+
+type GiteaPushPayload struct {
+	Ref        string           `json:"ref"`
+	Before     string           `json:"before"`
+	After      string           `json:"after"`
+	Repository GiteaRepository  `json:"repository"`
+	Commits    []GiteaCommit    `json:"commits"`
+	HeadCommit *GiteaCommitHead `json:"head_commit"`
+}
+
+type GiteaRepository struct {
+	Name     string `json:"name"`
+	FullName string `json:"full_name"`
+}
+
+type GiteaCommit struct {
+	Added    []string `json:"added"`
+	Removed  []string `json:"removed"`
+	Modified []string `json:"modified"`
+}
+
+type GiteaCommitHead struct {
+	Added    []string `json:"added"`
+	Removed  []string `json:"removed"`
+	Modified []string `json:"modified"`
+}
+
+type Plan struct {
+	RepoKey       string
+	RepoName      string
+	Ref           string
+	ChangedPaths  []string
+	Targets       []string
+	Checkouts     []string
+	RolloutGroups []string
+	Message       string
+}
+
+func PlanGiteaPush(cfg *config.Config, payload GiteaPushPayload) (Plan, error) {
+	repoKey, repoCfg, ok := findRepo(cfg, payload.Repository.Name)
+	if !ok {
+		return Plan{}, fmt.Errorf("repo %q is not configured", payload.Repository.Name)
+	}
+
+	ref := NormalizeRef(payload.Ref)
+	if ref == "" {
+		return Plan{}, fmt.Errorf("unable to normalize ref %q", payload.Ref)
+	}
+
+	if !slices.Contains(repoCfg.AllowedRefs, ref) {
+		return Plan{}, fmt.Errorf("ref %q is not allowed for repo %q", ref, repoCfg.Name)
+	}
+
+	changedPaths := ChangedPaths(payload)
+
+	targets := matchedTargets(cfg, repoKey, changedPaths)
+	checkouts := uniqueCheckouts(cfg, targets)
+	groups := matchedRolloutGroups(cfg, repoKey, ref, targets)
+
+	message := "targets matched"
+	if len(targets) == 0 {
+		message = "no targets matched changed paths"
+	}
+
+	return Plan{
+		RepoKey:       repoKey,
+		RepoName:      repoCfg.Name,
+		Ref:           ref,
+		ChangedPaths:  changedPaths,
+		Targets:       targets,
+		Checkouts:     checkouts,
+		RolloutGroups: groups,
+		Message:       message,
+	}, nil
+}
+
+func ChangedPaths(payload GiteaPushPayload) []string {
+	seen := map[string]struct{}{}
+	var paths []string
+
+	appendPaths := func(values []string) {
+		for _, value := range values {
+			if _, ok := seen[value]; ok || value == "" {
+				continue
+			}
+			seen[value] = struct{}{}
+			paths = append(paths, value)
+		}
+	}
+
+	for _, commit := range payload.Commits {
+		appendPaths(commit.Added)
+		appendPaths(commit.Modified)
+		appendPaths(commit.Removed)
+	}
+
+	if payload.HeadCommit != nil {
+		appendPaths(payload.HeadCommit.Added)
+		appendPaths(payload.HeadCommit.Modified)
+		appendPaths(payload.HeadCommit.Removed)
+	}
+
+	sort.Strings(paths)
+	return paths
+}
+
+func NormalizeRef(ref string) string {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return ""
+	}
+
+	if strings.HasPrefix(ref, "refs/heads/") {
+		return strings.TrimPrefix(ref, "refs/heads/")
+	}
+
+	return path.Base(ref)
+}
+
+func findRepo(cfg *config.Config, repoName string) (string, config.Repo, bool) {
+	for key, repo := range cfg.Repos {
+		if repo.Name == repoName {
+			return key, repo, true
+		}
+	}
+
+	return "", config.Repo{}, false
+}
+
+func matchedTargets(cfg *config.Config, repoKey string, changedPaths []string) []string {
+	var matches []string
+
+	for name, target := range cfg.Targets {
+		checkout := cfg.Checkouts[target.Checkout]
+		if checkout.Repo != repoKey {
+			continue
+		}
+
+		if matchesAnyPath(target.WatchPaths, changedPaths) {
+			matches = append(matches, name)
+		}
+	}
+
+	sort.Strings(matches)
+	return matches
+}
+
+func matchedRolloutGroups(cfg *config.Config, repoKey, ref string, targets []string) []string {
+	targetSet := map[string]struct{}{}
+	for _, target := range targets {
+		targetSet[target] = struct{}{}
+	}
+
+	var groups []string
+	for name, group := range cfg.RolloutGroups {
+		if group.Repo != repoKey || group.Ref != ref {
+			continue
+		}
+
+		for _, target := range group.Targets {
+			if _, ok := targetSet[target]; ok {
+				groups = append(groups, name)
+				break
+			}
+		}
+	}
+
+	sort.Strings(groups)
+	return groups
+}
+
+func uniqueCheckouts(cfg *config.Config, targets []string) []string {
+	seen := map[string]struct{}{}
+	var checkouts []string
+
+	for _, targetName := range targets {
+		target := cfg.Targets[targetName]
+		if _, ok := seen[target.Checkout]; ok {
+			continue
+		}
+		seen[target.Checkout] = struct{}{}
+		checkouts = append(checkouts, target.Checkout)
+	}
+
+	sort.Strings(checkouts)
+	return checkouts
+}
+
+func matchesAnyPath(patterns, changedPaths []string) bool {
+	if len(patterns) == 0 || len(changedPaths) == 0 {
+		return false
+	}
+
+	for _, changedPath := range changedPaths {
+		for _, pattern := range patterns {
+			if matchPattern(pattern, changedPath) {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+func matchPattern(pattern, changedPath string) bool {
+	pattern = strings.TrimSpace(pattern)
+	changedPath = strings.TrimSpace(changedPath)
+
+	switch {
+	case pattern == "" || changedPath == "":
+		return false
+	case pattern == "**":
+		return true
+	case strings.HasSuffix(pattern, "/**"):
+		prefix := strings.TrimSuffix(pattern, "/**")
+		return changedPath == prefix || strings.HasPrefix(changedPath, prefix+"/")
+	default:
+		matched, err := path.Match(pattern, changedPath)
+		return err == nil && matched
+	}
+}
