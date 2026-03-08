@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"strings"
 	"time"
 
 	"zino-ci/internal/config"
@@ -30,6 +31,8 @@ type indexView struct {
 	GeneratedAt time.Time
 	Stats       dashboardStats
 	Jobs        []jobs.Job
+	Active      []jobs.Job
+	Latest      *jobs.Job
 }
 
 type dashboardStats struct {
@@ -43,18 +46,28 @@ type dashboardStats struct {
 }
 
 type detailView struct {
-	Job jobs.Job
+	Job            jobs.Job
+	SucceededSteps int
+	FailedSteps    int
 }
 
 func NewServer(cfg *config.Config, webhookToken string, jobStore *jobs.Store, exec executor) *Server {
+	funcs := template.FuncMap{
+		"formatTime":   formatTime,
+		"relativeTime": relativeTime,
+		"shortCommit":  shortCommit,
+		"elapsed":      elapsed,
+		"join":         strings.Join,
+	}
+
 	s := &Server{
 		cfg:          cfg,
 		webhookToken: webhookToken,
 		jobStore:     jobStore,
 		executor:     exec,
 		mux:          http.NewServeMux(),
-		indexTmpl:    template.Must(template.New("index").Parse(indexTemplate)),
-		detailTmpl:   template.Must(template.New("detail").Parse(detailTemplate)),
+		indexTmpl:    template.Must(template.New("index").Funcs(funcs).Parse(indexTemplate)),
+		detailTmpl:   template.Must(template.New("detail").Funcs(funcs).Parse(detailTemplate)),
 	}
 
 	s.routes()
@@ -84,6 +97,8 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		GeneratedAt: time.Now().UTC(),
 		Stats:       buildStats(jobsList),
 		Jobs:        jobsList,
+		Active:      activeJobs(jobsList),
+		Latest:      latestJob(jobsList),
 	}
 
 	if err := s.indexTmpl.Execute(w, view); err != nil {
@@ -103,7 +118,12 @@ func (s *Server) handleJobDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.detailTmpl.Execute(w, detailView{Job: job}); err != nil {
+	succeeded, failed := stepCounts(job.Steps)
+	if err := s.detailTmpl.Execute(w, detailView{
+		Job:            job,
+		SucceededSteps: succeeded,
+		FailedSteps:    failed,
+	}); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
 }
@@ -207,6 +227,92 @@ func buildStats(items []jobs.Job) dashboardStats {
 	return stats
 }
 
+func latestJob(items []jobs.Job) *jobs.Job {
+	if len(items) == 0 {
+		return nil
+	}
+
+	job := items[0]
+	return &job
+}
+
+func activeJobs(items []jobs.Job) []jobs.Job {
+	active := make([]jobs.Job, 0, len(items))
+	for _, job := range items {
+		if job.Status == jobs.StatusPlanned || job.Status == jobs.StatusRunning {
+			active = append(active, job)
+		}
+	}
+
+	return active
+}
+
+func stepCounts(steps []jobs.Step) (succeeded, failed int) {
+	for _, step := range steps {
+		switch step.Status {
+		case jobs.StepSucceeded:
+			succeeded++
+		case jobs.StepFailed:
+			failed++
+		}
+	}
+
+	return succeeded, failed
+}
+
+func formatTime(value time.Time) string {
+	if value.IsZero() {
+		return "Not recorded"
+	}
+
+	return value.Format("2006-01-02 15:04:05 MST")
+}
+
+func relativeTime(value time.Time) string {
+	if value.IsZero() {
+		return "not recorded"
+	}
+
+	diff := time.Since(value)
+	if diff < 0 {
+		diff = -diff
+	}
+
+	switch {
+	case diff < time.Minute:
+		return "moments ago"
+	case diff < time.Hour:
+		return fmt.Sprintf("%dm ago", int(diff.Minutes()))
+	case diff < 24*time.Hour:
+		return fmt.Sprintf("%dh ago", int(diff.Hours()))
+	default:
+		return fmt.Sprintf("%dd ago", int(diff.Hours()/24))
+	}
+}
+
+func shortCommit(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "unknown"
+	}
+	if len(value) <= 8 {
+		return value
+	}
+
+	return value[:8]
+}
+
+func elapsed(start, end time.Time) string {
+	if start.IsZero() {
+		return "Not started"
+	}
+	if end.IsZero() {
+		return fmt.Sprintf("Running for %s", time.Since(start).Round(time.Second))
+	}
+
+	return end.Sub(start).Round(time.Second).String()
+}
+
 func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -221,202 +327,638 @@ const indexTemplate = `<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  {{if gt (len .Active) 0}}<meta http-equiv="refresh" content="10">{{end}}
   <title>Zino CI Jobs</title>
   <style>
     :root {
-      --bg: #f4efe4;
-      --panel: #fffdf7;
-      --ink: #1a1c18;
-      --muted: #68655e;
-      --line: #d9d0c0;
-      --accent: #0f766e;
-      --planned: #0f766e;
-      --running: #155eef;
-      --succeeded: #067647;
-      --failed: #b42318;
-      --noop: #9a6700;
-      --rejected: #b42318;
+      --void: #000000;
+      --void-warm: #0a0a08;
+      --void-panel: #111110;
+      --nerv-orange: #ff9830;
+      --nerv-orange-dim: #d08028;
+      --nerv-orange-hot: #ffcc50;
+      --data-green: #50ff50;
+      --data-green-dim: #30bb30;
+      --data-green-faint: rgba(80, 255, 80, 0.1);
+      --wire-cyan: #20f0ff;
+      --wire-cyan-dim: #10a8b8;
+      --wire-cyan-glow: rgba(32, 240, 255, 0.15);
+      --alert-red: #ff4840;
+      --alert-red-fill: rgba(255, 72, 64, 0.18);
+      --steel: #e0e0d8;
+      --steel-dim: #9a9a90;
+      --steel-faint: rgba(224, 224, 216, 0.08);
+      --font-sys: "IBM Plex Mono", "SFMono-Regular", "Cascadia Mono", "Courier New", monospace;
+      --font-label: "Bebas Neue", "Arial Narrow", "Helvetica Neue", sans-serif;
+      --font-stamp: "Bebas Neue", "Impact", "Arial Narrow", sans-serif;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      font-family: "Iowan Old Style", "Palatino Linotype", serif;
+      min-height: 100vh;
+      font-family: var(--font-sys);
       background:
-        radial-gradient(circle at top left, rgba(15,118,110,0.14), transparent 28rem),
-        linear-gradient(180deg, #fbf7ee 0%, var(--bg) 100%);
-      color: var(--ink);
+        radial-gradient(circle at 22% 0%, rgba(255, 152, 48, 0.08), transparent 18rem),
+        radial-gradient(circle at 88% 10%, rgba(32, 240, 255, 0.08), transparent 20rem),
+        var(--void);
+      color: var(--steel);
     }
-    main {
-      max-width: 1100px;
+    .crt-overlay::after {
+      content: "";
+      position: fixed;
+      inset: 0;
+      background: repeating-linear-gradient(
+        0deg,
+        transparent,
+        transparent 2px,
+        rgba(0, 0, 0, 0.06) 2px,
+        rgba(0, 0, 0, 0.06) 4px
+      );
+      pointer-events: none;
+      z-index: 9999;
+    }
+    .crt-vignette::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      background: radial-gradient(ellipse at center, transparent 58%, rgba(0, 0, 0, 0.42) 100%);
+      pointer-events: none;
+      z-index: 9998;
+    }
+    @keyframes phosphor {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.985; }
+    }
+    .crt-flicker {
+      animation: phosphor 0.08s infinite;
+    }
+    .shell {
+      position: relative;
+      max-width: 1320px;
       margin: 0 auto;
-      padding: 2rem 1.25rem 3rem;
+      padding: 1.15rem 1rem 3rem;
+    }
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      margin-bottom: 0.9rem;
+      color: var(--nerv-orange);
+      font-size: 0.72rem;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+    }
+    .nav strong {
+      color: var(--steel);
+      font-weight: 500;
+    }
+    .alert-banner {
+      margin-bottom: 0.9rem;
+      padding: 0.65rem 1rem;
+      background: var(--alert-red);
+      color: var(--void);
+      font-family: var(--font-stamp);
+      font-size: clamp(1.35rem, 3vw, 2rem);
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      text-align: center;
+      overflow: hidden;
+    }
+    .alert-banner::before { content: "<< "; }
+    .alert-banner::after { content: " >>"; }
+    .alert-banner.live {
+      background: var(--nerv-orange);
+    }
+    @keyframes alert-pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.72; }
+    }
+    .pulse-banner {
+      animation: alert-pulse 1s ease-in-out infinite;
     }
     .hero {
       display: grid;
+      grid-template-columns: minmax(0, 1.4fr) minmax(320px, 0.8fr);
       gap: 1rem;
-      margin-bottom: 1.5rem;
+      margin-bottom: 1rem;
     }
-    h1 {
-      margin: 0;
-      font-size: clamp(2rem, 3vw, 3.25rem);
+    .measurement-overlay {
+      position: relative;
+    }
+    .measurement-overlay::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background-image:
+        linear-gradient(var(--steel-faint) 1px, transparent 1px),
+        linear-gradient(90deg, var(--steel-faint) 1px, transparent 1px);
+      background-size: 80px 80px;
+      pointer-events: none;
+      z-index: 1;
+    }
+    .panel,
+    .command-block,
+    .id-block {
+      position: relative;
+      z-index: 0;
+      background: var(--void-warm);
+      border: 1px solid rgba(255, 152, 48, 0.22);
+      overflow: hidden;
+    }
+    .command-block {
+      border-top: 2px solid var(--nerv-orange);
+      padding: 1.25rem;
+      min-height: 100%;
+    }
+    .command-block > * {
+      position: relative;
+      z-index: 2;
+    }
+    .cmd-header {
+      color: var(--nerv-orange);
+      font-size: 0.72rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      line-height: 1.8;
+    }
+    .cmd-header span {
+      color: var(--steel);
+    }
+    .cmd-header strong {
+      color: var(--data-green);
+      font-weight: 500;
+    }
+    .console-title {
+      margin: 0.9rem 0 0.55rem;
+      font-family: var(--font-label);
+      font-size: clamp(2.2rem, 5vw, 4rem);
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--nerv-orange);
       line-height: 0.95;
-      letter-spacing: -0.04em;
     }
-    .sub {
+    .console-copy {
+      max-width: 52rem;
       margin: 0;
-      color: var(--muted);
-      max-width: 48rem;
-      font-size: 1rem;
+      color: var(--steel-dim);
+      font-size: 0.82rem;
+      line-height: 1.7;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
     }
-    .cards {
+    .cmd-stamp {
+      position: absolute;
+      right: 1.3rem;
+      top: 1.1rem;
+      padding: 0.15em 0.38em;
+      border: 3px solid;
+      font-family: var(--font-stamp);
+      font-size: clamp(2.6rem, 7vw, 4.8rem);
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      transform: rotate(-4deg);
+      opacity: 0.98;
+    }
+    .cmd-stamp.approved {
+      color: var(--data-green);
+      border-color: var(--data-green);
+    }
+    .cmd-stamp.pending {
+      color: var(--nerv-orange);
+      border-color: var(--nerv-orange);
+    }
+    .cmd-stamp.refused {
+      color: var(--alert-red);
+      border-color: var(--alert-red);
+    }
+    .id-block {
+      padding: 0.95rem 1rem;
+    }
+    .id-title {
+      margin-bottom: 0.5rem;
+      font-family: var(--font-label);
+      font-size: 1.35rem;
+      letter-spacing: 0.14em;
+      color: var(--nerv-orange);
+      text-transform: uppercase;
+    }
+    .id-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 1rem;
+      padding: 0.18rem 0;
+      color: var(--steel-dim);
+      font-size: 0.68rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+    .id-row .value {
+      color: var(--data-green);
+    }
+    .id-caution {
+      margin-top: 0.55rem;
+      display: inline-block;
+      background: var(--alert-red);
+      color: var(--void);
+      padding: 0.25rem 0.55rem;
+      font-size: 0.58rem;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+    }
+    .panel-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-      gap: 0.75rem;
-      margin-bottom: 1.5rem;
+      gap: 0.9rem;
+      margin-bottom: 1rem;
     }
-    .card {
-      background: var(--panel);
-      border: 1px solid var(--line);
-      border-radius: 18px;
-      padding: 1rem;
-      box-shadow: 0 10px 24px rgba(26,28,24,0.05);
+    .data-panel {
+      padding: 0.8rem 0.9rem 0.9rem;
     }
-    .card h2 {
-      margin: 0 0 0.25rem;
-      font-size: 0.85rem;
+    .data-panel .label {
+      color: var(--nerv-orange-dim);
+      font-size: 0.66rem;
+      letter-spacing: 0.11em;
       text-transform: uppercase;
-      letter-spacing: 0.08em;
-      color: var(--muted);
     }
-    .card strong {
-      font-size: 2rem;
+    .data-panel strong {
+      display: block;
+      margin-top: 0.25rem;
+      color: var(--data-green);
+      font-size: 1.9rem;
+      font-weight: 500;
       line-height: 1;
+      font-variant-numeric: tabular-nums;
     }
-    .panel {
-      background: var(--panel);
-      border: 1px solid var(--line);
-      border-radius: 22px;
-      overflow: hidden;
-      box-shadow: 0 18px 40px rgba(26,28,24,0.08);
+    .data-panel small {
+      display: block;
+      margin-top: 0.45rem;
+      color: var(--steel-dim);
+      font-size: 0.65rem;
+      line-height: 1.5;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
     }
-    table {
+    .active-band {
+      margin-bottom: 1rem;
+    }
+    .section-head {
+      display: flex;
+      align-items: end;
+      justify-content: space-between;
+      gap: 1rem;
+      margin-bottom: 0.7rem;
+    }
+    .section-head h2 {
+      margin: 0;
+      color: var(--nerv-orange);
+      font-family: var(--font-label);
+      font-size: 1.45rem;
+      letter-spacing: 0.13em;
+      text-transform: uppercase;
+    }
+    .section-head p {
+      margin: 0;
+      color: var(--steel-dim);
+      font-size: 0.64rem;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+    }
+    .section-label {
+      margin: 0 0 0.35rem;
+      color: var(--nerv-orange-dim);
+      font-size: 0.62rem;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+    }
+    .active-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 0.9rem;
+    }
+    .active-card {
+      padding: 0.95rem 1rem 1rem;
+      background: var(--void-panel);
+      border: 1px solid rgba(32, 240, 255, 0.26);
+    }
+    .pulse {
+      width: 0.6rem;
+      height: 0.6rem;
+      border-radius: 999px;
+      background: var(--wire-cyan);
+      box-shadow: 0 0 0 rgba(32, 240, 255, 0.5);
+      animation: pulse 1.6s infinite;
+    }
+    @keyframes pulse {
+      0% { box-shadow: 0 0 0 0 rgba(32, 240, 255, 0.35); }
+      70% { box-shadow: 0 0 0 12px rgba(32, 240, 255, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(11,87,208,0); }
+    }
+    .job-list {
+      display: grid;
+      gap: 1rem;
+    }
+    .nerv-table {
       width: 100%;
       border-collapse: collapse;
+      font-size: 0.79rem;
+      table-layout: fixed;
+      background: var(--void-warm);
+      border: 1px solid rgba(255, 152, 48, 0.22);
     }
-    th, td {
-      padding: 0.95rem 1rem;
-      border-bottom: 1px solid var(--line);
-      vertical-align: top;
+    .nerv-table th {
+      padding: 0.55rem 0.8rem;
       text-align: left;
-    }
-    th {
-      font-size: 0.82rem;
+      color: var(--nerv-orange);
+      border-bottom: 1px solid rgba(255, 152, 48, 0.3);
+      font-size: 0.62rem;
+      letter-spacing: 0.11em;
       text-transform: uppercase;
-      letter-spacing: 0.08em;
-      color: var(--muted);
+      font-weight: 400;
     }
-    tbody tr:hover {
-      background: rgba(15,118,110,0.05);
+    .nerv-table td {
+      padding: 0.5rem 0.8rem;
+      color: var(--data-green);
+      border-bottom: 1px solid rgba(80, 255, 80, 0.08);
+      vertical-align: top;
+      font-variant-numeric: tabular-nums;
+      word-break: break-word;
+    }
+    .nerv-table td.label {
+      color: var(--nerv-orange-dim);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      font-size: 0.68rem;
+    }
+    .nerv-table tr:hover td {
+      background: var(--data-green-faint);
+    }
+    .nerv-table tr.alert td {
+      color: var(--alert-red);
+      background: var(--alert-red-fill);
+    }
+    .nerv-table tr.alert td.label {
+      color: #ff8a84;
     }
     .status {
-      display: inline-block;
-      border-radius: 999px;
-      padding: 0.2rem 0.6rem;
-      font-size: 0.8rem;
-      font-weight: 700;
-      text-transform: lowercase;
-      background: rgba(26,28,24,0.08);
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.14rem 0.4rem;
+      font-size: 0.68rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      border: 1px solid currentColor;
     }
-    .status-planned { color: var(--planned); background: rgba(15,118,110,0.12); }
-    .status-running { color: var(--running); background: rgba(21,94,239,0.12); }
-    .status-succeeded { color: var(--succeeded); background: rgba(6,118,71,0.12); }
-    .status-failed { color: var(--failed); background: rgba(180,35,24,0.12); }
-    .status-no-op { color: var(--noop); background: rgba(154,103,0,0.13); }
-    .status-rejected { color: var(--rejected); background: rgba(180,35,24,0.12); }
+    .status::before {
+      content: "";
+      width: 0.38rem;
+      height: 0.38rem;
+      border-radius: 999px;
+      background: currentColor;
+    }
+    .status-planned { color: var(--nerv-orange); }
+    .status-running { color: var(--wire-cyan); }
+    .status-succeeded { color: var(--data-green); }
+    .status-failed { color: var(--alert-red); }
+    .status-no-op { color: var(--nerv-orange-hot); }
+    .status-rejected { color: var(--alert-red); }
     code {
-      font-family: "SFMono-Regular", "Consolas", monospace;
-      font-size: 0.92em;
+      font-family: var(--font-sys);
+      font-size: 0.95em;
     }
     a {
       color: inherit;
+      text-decoration: none;
+    }
+    .wire {
+      color: var(--wire-cyan);
     }
     .empty {
       padding: 2rem 1rem;
-      color: var(--muted);
+      border: 1px solid rgba(255, 152, 48, 0.22);
+      background: var(--void-warm);
+      color: var(--steel-dim);
+      text-align: center;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
     }
-    @media (max-width: 780px) {
-      table, thead, tbody, tr, th, td { display: block; }
-      thead { display: none; }
-      td {
-        border-bottom: none;
-        padding: 0.55rem 1rem;
+    .mobile-job-list {
+      display: none;
+      gap: 0.8rem;
+    }
+    .mobile-job {
+      padding: 0.9rem;
+      background: var(--void-warm);
+      border: 1px solid rgba(255, 152, 48, 0.22);
+    }
+    .mobile-job h3 {
+      margin: 0.5rem 0 0;
+      color: var(--nerv-orange);
+      font-family: var(--font-label);
+      font-size: 1.2rem;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+    }
+    .mobile-job p {
+      margin: 0.5rem 0 0;
+      color: var(--steel-dim);
+      font-size: 0.68rem;
+      line-height: 1.6;
+      text-transform: uppercase;
+    }
+    .mobile-meta {
+      display: grid;
+      gap: 0.35rem;
+      margin-top: 0.7rem;
+      color: var(--data-green);
+      font-size: 0.72rem;
+    }
+    @media (max-width: 980px) {
+      .hero {
+        grid-template-columns: 1fr;
       }
-      tbody tr {
-        border-bottom: 1px solid var(--line);
-        padding: 0.5rem 0;
+    }
+    @media (max-width: 760px) {
+      .shell {
+        padding: 1rem 0.85rem 2rem;
       }
-      td::before {
-        display: block;
-        font-size: 0.72rem;
-        text-transform: uppercase;
-        letter-spacing: 0.08em;
-        color: var(--muted);
-        margin-bottom: 0.15rem;
+      .nav,
+      .section-head {
+        flex-direction: column;
+        align-items: start;
       }
-      td:nth-child(1)::before { content: "Job"; }
-      td:nth-child(2)::before { content: "Repo"; }
-      td:nth-child(3)::before { content: "Ref"; }
-      td:nth-child(4)::before { content: "Status"; }
-      td:nth-child(5)::before { content: "Targets"; }
-      td:nth-child(6)::before { content: "Created"; }
+      .command-block {
+        padding-top: 5.3rem;
+      }
+      .cmd-stamp {
+        top: 0.75rem;
+        right: 0.8rem;
+      }
+      .nerv-table {
+        display: none;
+      }
+      .mobile-job-list {
+        display: grid;
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .crt-flicker,
+      .pulse-banner {
+        animation: none !important;
+      }
     }
   </style>
 </head>
-<body>
-  <main>
+<body class="crt-overlay crt-vignette crt-flicker">
+  <main class="shell">
+    <div class="nav">
+      <div>zino-ci deployment console / <strong>run monitor</strong></div>
+      <div>generated <strong>{{formatTime .GeneratedAt}}</strong></div>
+    </div>
+
+    {{if gt .Stats.Failed 0}}
+    <div class="alert-banner pulse-banner">failure detected</div>
+    {{else if gt (len .Active) 0}}
+    <div class="alert-banner live">active deployments</div>
+    {{end}}
+
     <section class="hero">
-      <h1>Zino CI Run History</h1>
-      <p class="sub">Webhook jobs are planned and recorded here. This slice shows current and past runs, affected targets, and whether a webhook resolved to a real rollout or a no-op.</p>
+      <article class="command-block measurement-overlay">
+        <div class="cmd-header">
+          unit: <span>zino-ci remote deployment node</span><br>
+          mode: <span>webhook ingress / ssh dispatch / json history store</span><br>
+          nominal: <strong>{{.Stats.Succeeded}}</strong> / active: <strong>{{len .Active}}</strong> / failures: <strong>{{.Stats.Failed}}</strong>
+        </div>
+        <h1 class="console-title">Zino CI Run History</h1>
+        <p class="console-copy">Operators are expected to read target fan-out, branch gating, and execution state directly from the stream. Auto-refresh is enabled only while live jobs exist.</p>
+        {{if gt .Stats.Failed 0}}
+        <div class="cmd-stamp refused">alert</div>
+        {{else if gt (len .Active) 0}}
+        <div class="cmd-stamp pending">live</div>
+        {{else}}
+        <div class="cmd-stamp approved">nominal</div>
+        {{end}}
+      </article>
+
+      {{if .Latest}}
+      <aside class="id-block">
+        <div class="id-title">latest transmission</div>
+        <div class="id-row"><span>job</span><span class="value"><a href="/jobs/{{.Latest.ID}}"><code>{{.Latest.ID}}</code></a></span></div>
+        <div class="id-row"><span>repo</span><span class="value">{{.Latest.Repo}}</span></div>
+        <div class="id-row"><span>ref</span><span class="value">{{.Latest.Ref}}</span></div>
+        <div class="id-row"><span>status</span><span class="value">{{.Latest.Status}}</span></div>
+        <div class="id-row"><span>targets</span><span class="value">{{len .Latest.Targets}}</span></div>
+        <div class="id-row"><span>created</span><span class="value">{{relativeTime .Latest.CreatedAt}}</span></div>
+        {{if .Latest.After}}<div class="id-row"><span>commit</span><span class="value">{{shortCommit .Latest.After}}</span></div>{{end}}
+        {{if or (eq .Latest.Status "failed") (eq .Latest.Status "rejected")}}<span class="id-caution">attention required</span>{{end}}
+      </aside>
+      {{end}}
     </section>
 
-    <section class="cards">
-      <article class="card"><h2>Total Jobs</h2><strong>{{.Stats.Total}}</strong></article>
-      <article class="card"><h2>Planned</h2><strong>{{.Stats.Planned}}</strong></article>
-      <article class="card"><h2>Running</h2><strong>{{.Stats.Running}}</strong></article>
-      <article class="card"><h2>Succeeded</h2><strong>{{.Stats.Succeeded}}</strong></article>
-      <article class="card"><h2>Failed</h2><strong>{{.Stats.Failed}}</strong></article>
-      <article class="card"><h2>No-op</h2><strong>{{.Stats.NoOp}}</strong></article>
-      <article class="card"><h2>Rejected</h2><strong>{{.Stats.Rejected}}</strong></article>
+    <section class="panel-grid">
+      <article class="panel data-panel"><span class="label">total jobs</span><strong>{{.Stats.Total}}</strong><small>persistent entries in jobs.json</small></article>
+      <article class="panel data-panel"><span class="label">planned</span><strong>{{.Stats.Planned}}</strong><small>accepted and queued</small></article>
+      <article class="panel data-panel"><span class="label">running</span><strong>{{.Stats.Running}}</strong><small>active on remote hosts</small></article>
+      <article class="panel data-panel"><span class="label">succeeded</span><strong>{{.Stats.Succeeded}}</strong><small>completed without step failure</small></article>
+      <article class="panel data-panel"><span class="label">failed</span><strong>{{.Stats.Failed}}</strong><small>checkout or deploy interruption</small></article>
+      <article class="panel data-panel"><span class="label">no-op</span><strong>{{.Stats.NoOp}}</strong><small>webhook matched no deploy paths</small></article>
+      <article class="panel data-panel"><span class="label">rejected</span><strong>{{.Stats.Rejected}}</strong><small>auth or planner refusal</small></article>
     </section>
 
-    <section class="panel">
+    {{if .Active}}
+    <section class="active-band">
+      <div class="section-head">
+        <div>
+          <p class="section-label">live activity</p>
+          <h2>active runs</h2>
+        </div>
+        <p>refresh every 10 seconds while activity is present</p>
+      </div>
+      <div class="active-grid">
+        {{range .Active}}
+        <article class="active-card measurement-overlay">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:0.75rem; position:relative; z-index:2;">
+            <div style="display:flex; align-items:center; gap:0.55rem;">
+              <span class="pulse"></span>
+              <span class="status status-{{.Status}}">{{.Status}}</span>
+            </div>
+            <code>{{.ID}}</code>
+          </div>
+          <p class="section-label" style="margin-top:1rem; position:relative; z-index:2;">{{.Repo}}</p>
+          <div style="position:relative; z-index:2; color:var(--nerv-orange); font-family:var(--font-label); font-size:1.35rem; letter-spacing:0.1em; text-transform:uppercase;">
+            <a href="/jobs/{{.ID}}">{{.Ref}}</a>
+          </div>
+          <p style="position:relative; z-index:2; margin:0.65rem 0 0; color:var(--steel-dim); font-size:0.68rem; line-height:1.7; text-transform:uppercase;">{{if .Message}}{{.Message}}{{else}}Awaiting execution output.{{end}}</p>
+          <div style="position:relative; z-index:2; display:grid; gap:0.3rem; margin-top:0.75rem; color:var(--data-green); font-size:0.72rem;">
+            <div>targets: {{len .Targets}}</div>
+            <div>checkouts: {{len .Checkouts}}</div>
+            <div>created: {{relativeTime .CreatedAt}}</div>
+          </div>
+        </article>
+        {{end}}
+      </div>
+    </section>
+    {{end}}
+
+    <section>
+      <div class="section-head">
+        <div>
+          <p class="section-label">history</p>
+          <h2>recent runs</h2>
+        </div>
+        <p>newest jobs first with target fan-out and execution summary</p>
+      </div>
+
       {{if .Jobs}}
-      <table>
+      <table class="nerv-table">
         <thead>
           <tr>
-            <th>Job</th>
-            <th>Repo</th>
-            <th>Ref</th>
-            <th>Status</th>
-            <th>Targets</th>
-            <th>Created</th>
+            <th style="width: 15%;">job</th>
+            <th style="width: 11%;">repo</th>
+            <th style="width: 9%;">ref</th>
+            <th style="width: 10%;">status</th>
+            <th style="width: 8%;">targets</th>
+            <th style="width: 8%;">steps</th>
+            <th style="width: 13%;">created</th>
+            <th>message</th>
           </tr>
         </thead>
         <tbody>
           {{range .Jobs}}
-          <tr>
-            <td><a href="/jobs/{{.ID}}"><code>{{.ID}}</code></a></td>
+          <tr class="{{if or (eq .Status "failed") (eq .Status "rejected")}}alert{{end}}">
+            <td class="label"><a href="/jobs/{{.ID}}"><code>{{.ID}}</code></a></td>
             <td>{{.Repo}}</td>
             <td><code>{{.Ref}}</code></td>
             <td><span class="status status-{{.Status}}">{{.Status}}</span></td>
             <td>{{len .Targets}}</td>
-            <td>{{.CreatedAt.Format "2006-01-02 15:04:05 MST"}}</td>
+            <td>{{len .Steps}}</td>
+            <td>{{relativeTime .CreatedAt}}</td>
+            <td>{{if .Message}}{{.Message}}{{else}}-{{end}}</td>
           </tr>
           {{end}}
         </tbody>
       </table>
+
+      <div class="mobile-job-list">
+        {{range .Jobs}}
+        <article class="mobile-job">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:0.75rem; flex-wrap:wrap;">
+            <span class="status status-{{.Status}}">{{.Status}}</span>
+            <code>{{.ID}}</code>
+          </div>
+          <h3><a href="/jobs/{{.ID}}">{{.Repo}} / {{.Ref}}</a></h3>
+          <div class="mobile-meta">
+            <div>targets: {{len .Targets}} / steps: {{len .Steps}}</div>
+            <div>created: {{relativeTime .CreatedAt}}</div>
+            {{if .After}}<div>commit: {{shortCommit .After}}</div>{{end}}
+          </div>
+          <p>{{if .Message}}{{.Message}}{{else}}No message recorded.{{end}}</p>
+        </article>
+        {{end}}
+      </div>
       {{else}}
-      <div class="empty">No jobs have been recorded yet. Send a webhook to start building the job history.</div>
+      <div class="empty">No jobs have been recorded yet. Send a webhook to start building the run history.</div>
       {{end}}
     </section>
   </main>
@@ -428,98 +970,529 @@ const detailTemplate = `<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  {{if or (eq .Job.Status "planned") (eq .Job.Status "running")}}<meta http-equiv="refresh" content="5">{{end}}
   <title>Job {{.Job.ID}}</title>
   <style>
     :root {
-      --bg: #f5f1e8;
-      --panel: #fffdf8;
-      --ink: #191b17;
-      --muted: #6d685f;
-      --line: #d8cfbf;
+      --void: #000000;
+      --void-warm: #0a0a08;
+      --void-panel: #111110;
+      --nerv-orange: #ff9830;
+      --nerv-orange-dim: #d08028;
+      --nerv-orange-hot: #ffcc50;
+      --data-green: #50ff50;
+      --data-green-dim: #30bb30;
+      --data-green-faint: rgba(80, 255, 80, 0.1);
+      --wire-cyan: #20f0ff;
+      --wire-cyan-dim: #10a8b8;
+      --alert-red: #ff4840;
+      --alert-red-fill: rgba(255, 72, 64, 0.18);
+      --steel: #e0e0d8;
+      --steel-dim: #9a9a90;
+      --steel-faint: rgba(224, 224, 216, 0.08);
+      --font-sys: "IBM Plex Mono", "SFMono-Regular", "Cascadia Mono", "Courier New", monospace;
+      --font-label: "Bebas Neue", "Arial Narrow", "Helvetica Neue", sans-serif;
+      --font-stamp: "Bebas Neue", "Impact", "Arial Narrow", sans-serif;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      font-family: "Iowan Old Style", "Palatino Linotype", serif;
-      background: linear-gradient(180deg, #faf7f0 0%, var(--bg) 100%);
-      color: var(--ink);
+      min-height: 100vh;
+      font-family: var(--font-sys);
+      background:
+        radial-gradient(circle at 18% 8%, rgba(255, 152, 48, 0.08), transparent 18rem),
+        radial-gradient(circle at 84% 12%, rgba(32, 240, 255, 0.08), transparent 20rem),
+        var(--void);
+      color: var(--steel);
     }
-    main {
-      max-width: 900px;
+    .crt-overlay::after {
+      content: "";
+      position: fixed;
+      inset: 0;
+      background: repeating-linear-gradient(
+        0deg,
+        transparent,
+        transparent 2px,
+        rgba(0, 0, 0, 0.06) 2px,
+        rgba(0, 0, 0, 0.06) 4px
+      );
+      pointer-events: none;
+      z-index: 9999;
+    }
+    .crt-vignette::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      background: radial-gradient(ellipse at center, transparent 58%, rgba(0, 0, 0, 0.42) 100%);
+      pointer-events: none;
+      z-index: 9998;
+    }
+    @keyframes phosphor {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.985; }
+    }
+    .crt-flicker {
+      animation: phosphor 0.08s infinite;
+    }
+    .shell {
+      position: relative;
+      max-width: 1320px;
       margin: 0 auto;
-      padding: 2rem 1.25rem 3rem;
+      padding: 1.15rem 1rem 3rem;
     }
     a { color: inherit; }
-    .panel {
-      background: var(--panel);
-      border: 1px solid var(--line);
-      border-radius: 22px;
-      padding: 1.25rem;
-      box-shadow: 0 18px 40px rgba(25,27,23,0.08);
+    .back-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      margin-bottom: 1rem;
+      padding: 0.35rem 0.55rem;
+      text-decoration: none;
+      color: var(--nerv-orange);
+      border: 1px solid rgba(255, 152, 48, 0.24);
+      background: var(--void-warm);
+      font-size: 0.72rem;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
     }
-    h1 { margin: 0 0 0.5rem; font-size: 2rem; }
-    h2 { margin-top: 1.5rem; font-size: 1rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+    .panel {
+      position: relative;
+      background: var(--void-warm);
+      border: 1px solid rgba(255, 152, 48, 0.22);
+      padding: 1rem;
+      overflow: hidden;
+    }
+    .hero {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(300px, 0.75fr);
+      gap: 1rem;
+      margin-bottom: 1rem;
+    }
+    .measurement-overlay {
+      position: relative;
+    }
+    .measurement-overlay::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background-image:
+        linear-gradient(var(--steel-faint) 1px, transparent 1px),
+        linear-gradient(90deg, var(--steel-faint) 1px, transparent 1px);
+      background-size: 80px 80px;
+      pointer-events: none;
+      z-index: 1;
+    }
+    .command-block {
+      position: relative;
+      background: var(--void-warm);
+      border-top: 2px solid var(--nerv-orange);
+      border-left: 1px solid rgba(255, 152, 48, 0.22);
+      border-right: 1px solid rgba(255, 152, 48, 0.22);
+      border-bottom: 1px solid rgba(255, 152, 48, 0.22);
+      padding: 1.15rem;
+      overflow: hidden;
+    }
+    .command-block > * {
+      position: relative;
+      z-index: 2;
+    }
+    .cmd-header {
+      color: var(--nerv-orange);
+      font-size: 0.72rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      line-height: 1.8;
+    }
+    .cmd-header span {
+      color: var(--steel);
+    }
+    .console-title {
+      margin: 0.9rem 0 0.55rem;
+      font-family: var(--font-label);
+      font-size: clamp(2.2rem, 4vw, 3.8rem);
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--nerv-orange);
+      line-height: 0.95;
+    }
+    .console-copy {
+      margin: 0;
+      color: var(--steel-dim);
+      font-size: 0.76rem;
+      line-height: 1.7;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .cmd-stamp {
+      position: absolute;
+      right: 1rem;
+      top: 0.95rem;
+      padding: 0.15em 0.38em;
+      border: 3px solid;
+      font-family: var(--font-stamp);
+      font-size: clamp(2.4rem, 6vw, 4.4rem);
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      transform: rotate(-4deg);
+    }
+    .cmd-stamp.approved {
+      color: var(--data-green);
+      border-color: var(--data-green);
+    }
+    .cmd-stamp.pending {
+      color: var(--nerv-orange);
+      border-color: var(--nerv-orange);
+    }
+    .cmd-stamp.refused {
+      color: var(--alert-red);
+      border-color: var(--alert-red);
+    }
+    .alert-banner {
+      margin-bottom: 1rem;
+      padding: 0.65rem 1rem;
+      background: var(--alert-red);
+      color: var(--void);
+      font-family: var(--font-stamp);
+      font-size: clamp(1.3rem, 3vw, 1.9rem);
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      text-align: center;
+    }
+    .alert-banner.live {
+      background: var(--nerv-orange);
+    }
+    .metric-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+      gap: 0.85rem;
+      margin-bottom: 1rem;
+    }
+    .metric {
+      padding: 0.8rem 0.9rem 0.9rem;
+      background: var(--void-warm);
+      border: 1px solid rgba(255, 152, 48, 0.22);
+    }
+    .metric span {
+      display: block;
+      margin-bottom: 0.25rem;
+      color: var(--nerv-orange-dim);
+      font-size: 0.64rem;
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+    }
+    .metric strong {
+      display: block;
+      color: var(--data-green);
+      font-size: 1.55rem;
+      font-weight: 500;
+      line-height: 1.1;
+      font-variant-numeric: tabular-nums;
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: minmax(280px, 0.8fr) minmax(0, 1.25fr);
+      gap: 1rem;
+    }
+    .stack {
+      display: grid;
+      gap: 1rem;
+      align-content: start;
+    }
+    h2 {
+      margin: 0 0 0.9rem;
+      font-family: var(--font-label);
+      font-size: 1rem;
+      text-transform: uppercase;
+      letter-spacing: 0.16em;
+      color: var(--nerv-orange);
+    }
     dl {
       display: grid;
-      grid-template-columns: 180px 1fr;
-      gap: 0.5rem 1rem;
+      grid-template-columns: 140px 1fr;
+      gap: 0.55rem 1rem;
       margin: 0;
     }
-    dt { color: var(--muted); }
-    dd { margin: 0; }
+    dt {
+      color: var(--nerv-orange-dim);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      font-size: 0.72rem;
+    }
+    dd {
+      margin: 0;
+      color: var(--data-green);
+      font-size: 0.76rem;
+    }
     ul {
-      margin: 0.5rem 0 0;
-      padding-left: 1.25rem;
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: grid;
+      gap: 0.55rem;
+    }
+    li {
+      padding: 0.7rem 0.8rem;
+      background: var(--void-panel);
+      border: 1px solid rgba(32, 240, 255, 0.18);
+      color: var(--data-green);
+      font-size: 0.74rem;
     }
     code {
-      font-family: "SFMono-Regular", "Consolas", monospace;
-      font-size: 0.92em;
+      font-family: var(--font-sys);
+      font-size: 0.94em;
     }
-    @media (max-width: 720px) {
-      dl { grid-template-columns: 1fr; }
+    .status {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.14rem 0.4rem;
+      font-size: 0.68rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      border: 1px solid currentColor;
+    }
+    .status::before {
+      content: "";
+      width: 0.38rem;
+      height: 0.38rem;
+      border-radius: 999px;
+      background: currentColor;
+    }
+    .status-planned { color: var(--nerv-orange); }
+    .status-running { color: var(--wire-cyan); }
+    .status-succeeded { color: var(--data-green); }
+    .status-failed { color: var(--alert-red); }
+    .status-no-op { color: var(--nerv-orange-hot); }
+    .status-rejected { color: var(--alert-red); }
+    .timeline {
+      display: grid;
+      gap: 0.85rem;
+    }
+    .step-card {
+      position: relative;
+      background: var(--void-warm);
+      border-top: 2px solid var(--nerv-orange);
+      border-left: 1px solid rgba(255, 152, 48, 0.22);
+      border-right: 1px solid rgba(255, 152, 48, 0.22);
+      border-bottom: 1px solid rgba(255, 152, 48, 0.22);
+      padding: 1rem;
+      overflow: hidden;
+    }
+    .step-card::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background-image:
+        linear-gradient(var(--steel-faint) 1px, transparent 1px),
+        linear-gradient(90deg, var(--steel-faint) 1px, transparent 1px);
+      background-size: 80px 80px;
+      pointer-events: none;
+      z-index: 1;
+    }
+    .step-head {
+      display: flex;
+      align-items: start;
+      justify-content: space-between;
+      gap: 1rem;
+      margin-bottom: 0.75rem;
+      position: relative;
+      z-index: 2;
+    }
+    .step-head h3 {
+      margin: 0.35rem 0 0;
+      font-family: var(--font-label);
+      font-size: 1.25rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--nerv-orange);
+    }
+    .step-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+    }
+    .tag {
+      display: inline-flex;
+      padding: 0.2rem 0.45rem;
+      border: 1px solid rgba(32, 240, 255, 0.35);
+      color: var(--wire-cyan);
+      font-size: 0.66rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+    }
+    .step-time {
+      text-align: right;
+      color: var(--steel-dim);
+      font-size: 0.68rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+    }
+    .command {
+      position: relative;
+      z-index: 2;
+      margin-top: 0.4rem;
+      padding: 0.78rem 0.88rem;
+      background: rgba(255, 152, 48, 0.06);
+      border: 1px solid rgba(255, 152, 48, 0.15);
+      overflow-x: auto;
+      color: var(--steel);
+    }
+    .console {
+      position: relative;
+      z-index: 2;
+      margin: 0.75rem 0 0;
+      padding: 0.95rem;
+      background: #070a07;
+      color: var(--data-green);
+      border: 1px solid rgba(80, 255, 80, 0.18);
+      overflow-x: auto;
+      white-space: pre-wrap;
+      line-height: 1.45;
+      font-size: 0.9rem;
+    }
+    .empty {
+      color: var(--steel-dim);
+      text-align: center;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+    }
+    @media (max-width: 920px) {
+      .hero,
+      .layout {
+        grid-template-columns: 1fr;
+      }
+      .step-time {
+        text-align: left;
+      }
+    }
+    @media (max-width: 680px) {
+      .shell {
+        padding: 1rem 0.85rem 2rem;
+      }
+      dl {
+        grid-template-columns: 1fr;
+      }
+      .step-head {
+        flex-direction: column;
+      }
+      .command-block {
+        padding-top: 4.8rem;
+      }
+      .cmd-stamp {
+        top: 0.65rem;
+        right: 0.7rem;
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .crt-flicker {
+        animation: none !important;
+      }
     }
   </style>
 </head>
-<body>
-  <main>
-    <p><a href="/">Back to jobs</a></p>
-    <section class="panel">
-      <h1>Job <code>{{.Job.ID}}</code></h1>
-      <dl>
-        <dt>Status</dt><dd>{{.Job.Status}}</dd>
-        <dt>Trigger</dt><dd>{{.Job.Trigger}}</dd>
-        <dt>Repo</dt><dd>{{.Job.Repo}}</dd>
-        <dt>Ref</dt><dd><code>{{.Job.Ref}}</code></dd>
-        <dt>Created</dt><dd>{{.Job.CreatedAt.Format "2006-01-02 15:04:05 MST"}}</dd>
-        <dt>Started</dt><dd>{{if .Job.ExecutionStartedAt.IsZero}}Not started{{else}}{{.Job.ExecutionStartedAt.Format "2006-01-02 15:04:05 MST"}}{{end}}</dd>
-        <dt>Finished</dt><dd>{{if .Job.ExecutionEndedAt.IsZero}}Not finished{{else}}{{.Job.ExecutionEndedAt.Format "2006-01-02 15:04:05 MST"}}{{end}}</dd>
-        <dt>Message</dt><dd>{{.Job.Message}}</dd>
-      </dl>
+<body class="crt-overlay crt-vignette crt-flicker">
+  <main class="shell">
+    <a class="back-link" href="/">Back to jobs</a>
 
-      <h2>Targets</h2>
-      <ul>{{range .Job.Targets}}<li><code>{{.}}</code></li>{{else}}<li>None</li>{{end}}</ul>
+    {{if or (eq .Job.Status "failed") (eq .Job.Status "rejected")}}
+    <div class="alert-banner">deployment fault</div>
+    {{else if or (eq .Job.Status "planned") (eq .Job.Status "running")}}
+    <div class="alert-banner live">execution active</div>
+    {{end}}
 
-      <h2>Checkouts</h2>
-      <ul>{{range .Job.Checkouts}}<li><code>{{.}}</code></li>{{else}}<li>None</li>{{end}}</ul>
-
-      <h2>Rollout Groups</h2>
-      <ul>{{range .Job.RolloutGroups}}<li><code>{{.}}</code></li>{{else}}<li>None</li>{{end}}</ul>
-
-      <h2>Changed Paths</h2>
-      <ul>{{range .Job.ChangedPaths}}<li><code>{{.}}</code></li>{{else}}<li>None</li>{{end}}</ul>
-
-      <h2>Steps</h2>
-      <ul>
-        {{range .Job.Steps}}
-        <li>
-          <strong>{{.Name}}</strong> on <code>{{.Scope}}</code> ({{.Status}})
-          <div><code>{{.Command}}</code></div>
-          {{if .Output}}<pre style="white-space: pre-wrap; background: #f6f1e7; padding: 0.75rem; border-radius: 12px; overflow-x: auto;">{{.Output}}</pre>{{end}}
-        </li>
+    <section class="hero">
+      <article class="command-block measurement-overlay">
+        <div class="cmd-header">
+          repo: <span>{{.Job.Repo}}</span><br>
+          ref: <span>{{.Job.Ref}}</span><br>
+          trigger: <span>{{.Job.Trigger}}</span><br>
+          job id: <span>{{.Job.ID}}</span>
+        </div>
+        <h1 class="console-title">execution record</h1>
+        <p class="console-copy">{{if .Job.Message}}{{.Job.Message}}{{else}}No message recorded for this job.{{end}}</p>
+        {{if or (eq .Job.Status "failed") (eq .Job.Status "rejected")}}
+        <div class="cmd-stamp refused">fail</div>
+        {{else if or (eq .Job.Status "planned") (eq .Job.Status "running")}}
+        <div class="cmd-stamp pending">live</div>
         {{else}}
-        <li>No steps recorded</li>
+        <div class="cmd-stamp approved">ok</div>
         {{end}}
-      </ul>
+      </article>
+
+      <aside class="panel">
+        <h2>time matrix</h2>
+        <div class="metric"><span>Created</span><strong>{{formatTime .Job.CreatedAt}}</strong></div>
+        <div class="metric"><span>Started</span><strong>{{formatTime .Job.ExecutionStartedAt}}</strong></div>
+        <div class="metric"><span>Finished</span><strong>{{formatTime .Job.ExecutionEndedAt}}</strong></div>
+        <div class="metric"><span>Elapsed</span><strong>{{elapsed .Job.ExecutionStartedAt .Job.ExecutionEndedAt}}</strong></div>
+      </aside>
+    </section>
+
+    <section class="metric-grid">
+      <div class="metric"><span>Targets</span><strong>{{len .Job.Targets}}</strong></div>
+      <div class="metric"><span>Checkouts</span><strong>{{len .Job.Checkouts}}</strong></div>
+      <div class="metric"><span>Changed Paths</span><strong>{{len .Job.ChangedPaths}}</strong></div>
+      <div class="metric"><span>Steps</span><strong>{{len .Job.Steps}}</strong></div>
+      <div class="metric"><span>Successful Steps</span><strong>{{.SucceededSteps}}</strong></div>
+      <div class="metric"><span>Failed Steps</span><strong>{{.FailedSteps}}</strong></div>
+    </section>
+
+    <section class="layout">
+      <div class="stack">
+        <article class="panel">
+          <h2>scope matrix</h2>
+          <dl>
+            <dt>Status</dt><dd><span class="status status-{{.Job.Status}}">{{.Job.Status}}</span></dd>
+            <dt>Repo</dt><dd>{{.Job.Repo}}</dd>
+            <dt>Ref</dt><dd><code>{{.Job.Ref}}</code></dd>
+            <dt>Rollout Groups</dt><dd>{{if .Job.RolloutGroups}}{{join .Job.RolloutGroups ", "}}{{else}}None{{end}}</dd>
+            <dt>Checkouts</dt><dd>{{if .Job.Checkouts}}{{join .Job.Checkouts ", "}}{{else}}None{{end}}</dd>
+            <dt>Targets</dt><dd>{{if .Job.Targets}}{{join .Job.Targets ", "}}{{else}}None{{end}}</dd>
+          </dl>
+        </article>
+
+        <article class="panel">
+          <h2>changed paths</h2>
+          <ul>
+            {{range .Job.ChangedPaths}}
+            <li><code>{{.}}</code></li>
+            {{else}}
+            <li class="empty">No changed paths recorded.</li>
+            {{end}}
+          </ul>
+        </article>
+      </div>
+
+      <div class="stack">
+        <article class="panel">
+          <h2>execution timeline</h2>
+          {{if .Job.Steps}}
+          <div class="timeline">
+            {{range .Job.Steps}}
+            <article class="step-card">
+              <div class="step-head">
+                <div>
+                  <div class="step-tags">
+                    <span class="tag">{{.Scope}}</span>
+                    <span class="status status-{{.Status}}">{{.Status}}</span>
+                  </div>
+                  <h3>{{.Name}}</h3>
+                </div>
+                <div class="step-time">
+                  <div>{{formatTime .StartedAt}}</div>
+                  <div>{{elapsed .StartedAt .FinishedAt}}</div>
+                </div>
+              </div>
+              <div class="command"><code>{{.Command}}</code></div>
+              {{if .Output}}<pre class="console">{{.Output}}</pre>{{end}}
+            </article>
+            {{end}}
+          </div>
+          {{else}}
+          <p class="empty">No steps recorded yet. If this job is still queued or running, refresh in a few seconds.</p>
+          {{end}}
+        </article>
+      </div>
     </section>
   </main>
 </body>
