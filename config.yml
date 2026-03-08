@@ -133,8 +133,8 @@ targets:
       - go build -o temp .
     deploy_steps:
       - service download-api-go stop
-      - mv download-api-go download-api-go.backup
-      - mv temp download-api-go
+      - mv main main.backup
+      - mv temp main
       - service download-api-go start
 
   broker-api:
