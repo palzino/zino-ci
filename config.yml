@@ -49,6 +49,7 @@ repos:
     name: ZinoHub
     allowed_refs:
       - main
+      - pgsql
 
   nginx-config:
     provider: gitea
