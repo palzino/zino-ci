@@ -71,6 +71,12 @@ checkouts:
     cwd: /root/marketplays
     sync_mode: none
 
+  fit-ai:
+    repo: Zfit-WorkOut-Planner
+    host: external-docker-host
+    cwd: /root/fit-ai
+    sync_mode: none
+
   zinohub-alpine:
     repo: zinohub
     host: alpine-zinohub
@@ -96,6 +102,16 @@ targets:
     checkout: marketplays-prod
     executor: docker-compose
     workdir: /root/marketplays
+    watch_paths:
+      - "**"
+    steps:
+      - docker-compose pull
+      - docker-compose down
+      - docker-compose up -d
+  fit-ai:
+    checkout: fit-ai
+    executor: docker-compose
+    workdir: /root/fit-ai
     watch_paths:
       - "**"
     steps:
