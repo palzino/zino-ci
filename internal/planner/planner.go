@@ -3,7 +3,6 @@ package planner
 import (
 	"fmt"
 	"path"
-	"slices"
 	"sort"
 	"strings"
 
@@ -58,7 +57,7 @@ func PlanGiteaPush(cfg *config.Config, payload GiteaPushPayload) (Plan, error) {
 		return Plan{}, fmt.Errorf("unable to normalize ref %q", payload.Ref)
 	}
 
-	if !slices.Contains(repoCfg.AllowedRefs, ref) {
+	if !matchesRef(repoCfg.AllowedRefs, ref) {
 		return Plan{}, fmt.Errorf("ref %q is not allowed for repo %q", ref, repoCfg.Name)
 	}
 
@@ -213,6 +212,10 @@ func matchesTargetPaths(includePatterns, ignorePatterns, changedPaths []string) 
 	}
 
 	return false
+}
+
+func matchesRef(patterns []string, ref string) bool {
+	return matchesPath(patterns, ref)
 }
 
 func matchesPath(patterns []string, changedPath string) bool {

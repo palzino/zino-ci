@@ -43,6 +43,7 @@ repos:
     name: marketplays
     allowed_refs:
       - main
+      - feature-*
 
   zinohub:
     provider: gitea

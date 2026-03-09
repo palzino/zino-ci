@@ -78,3 +78,47 @@ func TestPlanGiteaPushIgnoresDeploymentProcedureDocs(t *testing.T) {
 		t.Fatalf("expected ignored deployment doc to produce no targets, got %#v", plan.Targets)
 	}
 }
+
+func TestPlanGiteaPushAllowsWildcardRefs(t *testing.T) {
+	cfg, err := config.Load(filepath.Join("..", "..", "config.yml"))
+	if err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+
+	plan, err := PlanGiteaPush(cfg, GiteaPushPayload{
+		Ref: "refs/heads/feature-search",
+		Repository: GiteaRepository{
+			Name: "marketplays",
+		},
+		Commits: []GiteaCommit{
+			{Modified: []string{"docker-compose.yml"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlanGiteaPush() error = %v", err)
+	}
+
+	if len(plan.Targets) != 1 || plan.Targets[0] != "marketplays" {
+		t.Fatalf("unexpected targets: %#v", plan.Targets)
+	}
+}
+
+func TestPlanGiteaPushRejectsRefOutsideAllowedPatterns(t *testing.T) {
+	cfg, err := config.Load(filepath.Join("..", "..", "config.yml"))
+	if err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+
+	_, err = PlanGiteaPush(cfg, GiteaPushPayload{
+		Ref: "refs/heads/hotfix-search",
+		Repository: GiteaRepository{
+			Name: "marketplays",
+		},
+		Commits: []GiteaCommit{
+			{Modified: []string{"docker-compose.yml"}},
+		},
+	})
+	if err == nil {
+		t.Fatal("expected disallowed ref to return an error")
+	}
+}
