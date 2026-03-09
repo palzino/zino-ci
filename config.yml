@@ -69,6 +69,7 @@ checkouts:
     repo: marketplays
     host: external-docker-host
     cwd: /root/marketplays
+    sync_mode: none
 
   zinohub-alpine:
     repo: zinohub

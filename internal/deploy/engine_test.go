@@ -146,3 +146,58 @@ func TestEngineMarksJobFailedWhenCommandFails(t *testing.T) {
 		t.Fatalf("expected failure message, got %q", got.Message)
 	}
 }
+
+func TestEngineSkipsGitSyncForCheckoutWithoutSync(t *testing.T) {
+	cfg, err := config.Load(filepath.Join("..", "..", "config.yml"))
+	if err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+
+	store, err := jobs.NewStore(filepath.Join(t.TempDir(), "jobs.json"))
+	if err != nil {
+		t.Fatalf("jobs.NewStore() error = %v", err)
+	}
+
+	job, err := store.Create(jobs.Job{
+		Trigger:   "gitea-push",
+		Repo:      "marketplays",
+		Ref:       "feature-demo",
+		Status:    jobs.StatusPlanned,
+		Targets:   []string{"marketplays"},
+		Checkouts: []string{"marketplays-prod"},
+	})
+	if err != nil {
+		t.Fatalf("store.Create() error = %v", err)
+	}
+
+	remote := &fakeRemote{fail: map[string]error{}}
+	engine := NewEngine(cfg, store, remote)
+	engine.timeout = 2 * time.Second
+
+	engine.run(job.ID, planner.Plan{
+		RepoKey:      "marketplays",
+		RepoName:     "marketplays",
+		Ref:          "feature-demo",
+		Targets:      []string{"marketplays"},
+		Checkouts:    []string{"marketplays-prod"},
+		ChangedPaths: []string{"Dockerfile"},
+	})
+
+	got, ok := store.Get(job.ID)
+	if !ok {
+		t.Fatalf("job %q missing after run", job.ID)
+	}
+	if got.Status != jobs.StatusSucceeded {
+		t.Fatalf("unexpected status %q", got.Status)
+	}
+
+	for _, call := range remote.calls {
+		if strings.Contains(call.command, "git fetch") || strings.Contains(call.command, "git checkout") || strings.Contains(call.command, "git reset") {
+			t.Fatalf("unexpected git sync command for sync_mode=none: %#v", call)
+		}
+	}
+
+	if len(remote.calls) != 3 {
+		t.Fatalf("expected 3 docker-compose calls, got %d", len(remote.calls))
+	}
+}

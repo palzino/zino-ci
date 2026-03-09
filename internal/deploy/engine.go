@@ -81,9 +81,11 @@ func (e *Engine) execute(ctx context.Context, jobID string, plan planner.Plan) e
 		host := e.cfg.Hosts[checkout.Host]
 
 		unlockCheckout := e.locks.lock("checkout:" + checkoutName)
-		if err := e.syncCheckout(ctx, jobID, checkoutName, host, checkout.Cwd, plan.Ref); err != nil {
-			unlockCheckout()
-			return err
+		if checkout.RequiresSync() {
+			if err := e.syncCheckout(ctx, jobID, checkoutName, host, checkout.Cwd, plan.Ref); err != nil {
+				unlockCheckout()
+				return err
+			}
 		}
 
 		for _, targetName := range targetsForCheckout(e.cfg, plan.Targets, checkoutName) {

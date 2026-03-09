@@ -52,9 +52,10 @@ type Repo struct {
 }
 
 type Checkout struct {
-	Repo string `yaml:"repo"`
-	Host string `yaml:"host"`
-	Cwd  string `yaml:"cwd"`
+	Repo     string `yaml:"repo"`
+	Host     string `yaml:"host"`
+	Cwd      string `yaml:"cwd"`
+	SyncMode string `yaml:"sync_mode"`
 }
 
 type Target struct {
@@ -140,6 +141,13 @@ func (c *Config) applyDefaults() {
 	if c.Server.ListenAddress == "" {
 		c.Server.ListenAddress = ":8080"
 	}
+
+	for name, checkout := range c.Checkouts {
+		if strings.TrimSpace(checkout.SyncMode) == "" {
+			checkout.SyncMode = "git"
+		}
+		c.Checkouts[name] = checkout
+	}
 }
 
 func (c *Config) Validate() error {
@@ -199,6 +207,11 @@ func (c *Config) Validate() error {
 		}
 		if strings.TrimSpace(checkout.Cwd) == "" {
 			problems = append(problems, fmt.Sprintf("checkouts.%s.cwd is required", name))
+		}
+		switch checkout.SyncMode {
+		case "git", "none":
+		default:
+			problems = append(problems, fmt.Sprintf("checkouts.%s.sync_mode %q is not supported", name, checkout.SyncMode))
 		}
 	}
 
@@ -285,6 +298,10 @@ func (c *Config) Validate() error {
 	}
 
 	return nil
+}
+
+func (c Checkout) RequiresSync() bool {
+	return c.SyncMode != "none"
 }
 
 func validateBuildTarget(name string, target Target, executor string) []string {
