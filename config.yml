@@ -44,6 +44,12 @@ repos:
     allowed_refs:
       - main
       - feature-*
+  Zfit-WorkOut-Planner:
+    provider: gitea
+    name: Zfit-WorkOut-Planner
+    allowed_refs:
+      - main
+      - feature-*
 
   zinohub:
     provider: gitea
