@@ -39,13 +39,13 @@ hosts:
 
 repos:
   marketplays:
-    provider: gitea
+    provider: github
     name: marketplays
     allowed_refs:
       - main
       - feature-*
   Zfit-WorkOut-Planner:
-    provider: gitea
+    provider: github
     name: Zfit-WorkOut-Planner
     allowed_refs:
       - main
@@ -70,6 +70,12 @@ repos:
     allowed_refs:
       - main
 
+  blogv2:
+    provider: github
+    name: blogv2
+    allowed_refs:
+      - main
+
 checkouts:
   marketplays-prod:
     repo: marketplays
@@ -81,6 +87,12 @@ checkouts:
     repo: Zfit-WorkOut-Planner
     host: external-docker-host
     cwd: /root/fit-ai
+    sync_mode: none
+
+  blogv2:
+    repo: blogv2
+    host: external-docker-host
+    cwd: /root/blog
     sync_mode: none
 
   zinohub-alpine:
@@ -118,6 +130,16 @@ targets:
     checkout: fit-ai
     executor: docker-compose
     workdir: /root/fit-ai
+    watch_paths:
+      - "**"
+    steps:
+      - docker-compose pull
+      - docker-compose down
+      - docker-compose up -d
+   blogv2:
+    checkout: blogv2
+    executor: docker-compose
+    workdir: /root/blog
     watch_paths:
       - "**"
     steps:
