@@ -136,7 +136,7 @@ targets:
       - docker-compose pull
       - docker-compose down
       - docker-compose up -d
-   blogv2:
+  blogv2:
     checkout: blogv2
     executor: docker-compose
     workdir: /root/blog
