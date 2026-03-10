@@ -161,8 +161,8 @@ targets:
       - go build -o temp .
     deploy_steps:
       - service zinohub stop
-      - mv zinohub zinohub.backup
-      - mv temp zinohub
+      - mv main main.backup
+      - mv temp main
       - service zinohub start
 
   x-downloader-api:
