@@ -14,7 +14,7 @@ import (
 )
 
 type Engine struct {
-	cfg     *config.Config
+	runtime *config.Runtime
 	store   *jobs.Store
 	remote  RemoteRunner
 	locks   *keyedLocks
@@ -29,9 +29,9 @@ type RemoteRunner interface {
 	Run(ctx context.Context, host config.Host, workdir, command string) (string, error)
 }
 
-func NewEngine(cfg *config.Config, store *jobs.Store, remote RemoteRunner) *Engine {
+func NewEngine(runtime *config.Runtime, store *jobs.Store, remote RemoteRunner) *Engine {
 	return &Engine{
-		cfg:     cfg,
+		runtime: runtime,
 		store:   store,
 		remote:  remote,
 		locks:   newKeyedLocks(),
@@ -40,10 +40,11 @@ func NewEngine(cfg *config.Config, store *jobs.Store, remote RemoteRunner) *Engi
 }
 
 func (e *Engine) Start(jobID string, plan planner.Plan) {
-	go e.run(jobID, plan)
+	snapshot := e.runtime.Snapshot()
+	go e.run(jobID, plan, snapshot.Config)
 }
 
-func (e *Engine) run(jobID string, plan planner.Plan) {
+func (e *Engine) run(jobID string, plan planner.Plan, cfg *config.Config) {
 	ctx, cancel := context.WithTimeout(context.Background(), e.timeout)
 	defer cancel()
 
@@ -57,7 +58,7 @@ func (e *Engine) run(jobID string, plan planner.Plan) {
 		return
 	}
 
-	if err := e.execute(ctx, jobID, plan); err != nil {
+	if err := e.execute(ctx, jobID, plan, cfg); err != nil {
 		_, _ = e.store.Update(jobID, func(job *jobs.Job) error {
 			job.Status = jobs.StatusFailed
 			job.Message = err.Error()
@@ -75,10 +76,10 @@ func (e *Engine) run(jobID string, plan planner.Plan) {
 	})
 }
 
-func (e *Engine) execute(ctx context.Context, jobID string, plan planner.Plan) error {
+func (e *Engine) execute(ctx context.Context, jobID string, plan planner.Plan, cfg *config.Config) error {
 	for _, checkoutName := range plan.Checkouts {
-		checkout := e.cfg.Checkouts[checkoutName]
-		host := e.cfg.Hosts[checkout.Host]
+		checkout := cfg.Checkouts[checkoutName]
+		host := cfg.Hosts[checkout.Host]
 
 		unlockCheckout := e.locks.lock("checkout:" + checkoutName)
 		if checkout.RequiresSync() {
@@ -88,9 +89,9 @@ func (e *Engine) execute(ctx context.Context, jobID string, plan planner.Plan) e
 			}
 		}
 
-		for _, targetName := range targetsForCheckout(e.cfg, plan.Targets, checkoutName) {
+		for _, targetName := range targetsForCheckout(cfg, plan.Targets, checkoutName) {
 			unlockTarget := e.locks.lock("target:" + targetName)
-			if err := e.executeTarget(ctx, jobID, targetName); err != nil {
+			if err := e.executeTarget(ctx, jobID, targetName, cfg); err != nil {
 				unlockTarget()
 				unlockCheckout()
 				return err
@@ -124,10 +125,10 @@ func (e *Engine) syncCheckout(ctx context.Context, jobID, checkoutName string, h
 	return nil
 }
 
-func (e *Engine) executeTarget(ctx context.Context, jobID, targetName string) error {
-	target := e.cfg.Targets[targetName]
-	checkout := e.cfg.Checkouts[target.Checkout]
-	host := e.cfg.Hosts[checkout.Host]
+func (e *Engine) executeTarget(ctx context.Context, jobID, targetName string, cfg *config.Config) error {
+	target := cfg.Targets[targetName]
+	checkout := cfg.Checkouts[target.Checkout]
+	host := cfg.Hosts[checkout.Host]
 
 	switch target.Executor {
 	case "docker-compose":

@@ -16,6 +16,7 @@ It is a config-driven control plane for a fixed set of known services and hosts.
 - The service fans out over SSH to managed hosts.
 - The service has no host agents.
 - Config is loaded from `config.yml`.
+- Config can now be hot reloaded from an authenticated endpoint.
 - Job history is stored in `.data/jobs.json`.
 - Auth is a shared token carried in the `Authorization` header.
 
@@ -43,6 +44,7 @@ Implemented config semantics:
 - host-local checkouts are modeled separately from logical repos
 - targets define executor type, working directory, watch paths, and executor-specific steps
 - `ignore_paths` is supported to prevent doc-only changes from triggering deployments
+- `sync_mode` is supported on checkouts so non-Git deploy surfaces can skip remote Git sync
 - config validation CLI exists at `cmd/validate-config`
 
 ### Webhook ingestion and planning
@@ -54,6 +56,7 @@ Implemented HTTP routes:
 - `GET /jobs/{id}`
 - `GET /api/jobs`
 - `GET /api/jobs/{id}`
+- `POST /api/config/reload`
 - `POST /webhooks/gitea`
 
 Webhook behavior today:
@@ -77,6 +80,7 @@ Important current detail:
 
 - the endpoint path is still `/webhooks/gitea`, but the payload shape is generic enough that GitHub Actions can call it directly if it sends the expected fields
 - native GitHub webhook signature verification is not implemented
+- config reload validates a new config before swapping it in, and a bad config leaves the last known good config active
 
 ### Execution engine
 
@@ -90,6 +94,7 @@ Current execution behavior:
 - each affected checkout is locked
 - each target is also locked
 - each checkout is synced once before target execution
+- checkouts with `sync_mode: none` skip the Git sync phase
 - targets on the same checkout run after that sync
 - on failure the job becomes `failed`
 - on success the job becomes `succeeded`
@@ -242,6 +247,7 @@ As of today, the config models:
 - Executor: `docker-compose`
 - Watch paths: `**`
 - Allowed refs currently include `main` and `feature-*`
+- `marketplays-prod` uses `sync_mode: none` because the remote host is not a Git checkout and only needs Compose-based deploy commands
 - Intended use: GitHub Actions can act as CI and then POST to this service as the CD trigger
 
 ### ZinoHub
@@ -269,6 +275,7 @@ As of today, the config models:
 ## How A Job Flows Today
 
 1. HTTP request arrives at `/webhooks/gitea`.
+   Config reload arrives at `/api/config/reload`.
 2. Shared token in `Authorization` is validated.
 3. Push payload is decoded.
 4. Repo and ref are resolved from config.
@@ -333,6 +340,7 @@ These are important for any future agent picking this up.
 - there is no explicit dirty-working-tree guard before reset
 - there is no commit SHA pinning beyond branch/ref sync from webhook data
 - executor commands are static from config, but command success validation is only exit-code based
+- reloading `server.listen_address` does not move the already-running HTTP listener; that still requires a restart
 
 ### Persistence
 
@@ -363,6 +371,7 @@ These are important for any future agent picking this up.
 - no host agents in v1
 - shared token auth is sufficient for v1
 - no manual deploy endpoints for now
+- hot reload should never replace the live config with an invalid config
 - JSON job store is acceptable for current usage
 - `completed-download-script` is a file-sync artifact, not a service restart
 - Ubuntu service control should run as `nino` with `sudo systemctl`

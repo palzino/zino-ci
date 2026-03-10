@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,9 +15,11 @@ import (
 )
 
 func TestWebhookCreatesPlannedJob(t *testing.T) {
-	cfg, err := config.Load(filepath.Join("..", "..", "config.yml"))
+	t.Setenv("ZINO_DEPLOY_TOKEN", "test-token")
+
+	runtimeCfg, err := config.LoadRuntime(filepath.Join("..", "..", "config.yml"))
 	if err != nil {
-		t.Fatalf("config.Load() error = %v", err)
+		t.Fatalf("config.LoadRuntime() error = %v", err)
 	}
 
 	store, err := jobs.NewStore(filepath.Join(t.TempDir(), "jobs.json"))
@@ -24,7 +27,7 @@ func TestWebhookCreatesPlannedJob(t *testing.T) {
 		t.Fatalf("jobs.NewStore() error = %v", err)
 	}
 
-	server := NewServer(cfg, "test-token", store, nil)
+	server := NewServer(runtimeCfg, store, nil)
 	body := map[string]any{
 		"ref": "refs/heads/main",
 		"repository": map[string]any{
@@ -44,7 +47,7 @@ func TestWebhookCreatesPlannedJob(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/webhooks/gitea", bytes.NewReader(payload))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(cfg.Auth.WebhookHeader, "Bearer test-token")
+	req.Header.Set(runtimeCfg.Snapshot().Config.Auth.WebhookHeader, "Bearer test-token")
 
 	rec := httptest.NewRecorder()
 	server.Handler().ServeHTTP(rec, req)
@@ -68,9 +71,11 @@ func TestWebhookCreatesPlannedJob(t *testing.T) {
 }
 
 func TestDashboardRendersStoredJobs(t *testing.T) {
-	cfg, err := config.Load(filepath.Join("..", "..", "config.yml"))
+	t.Setenv("ZINO_DEPLOY_TOKEN", "test-token")
+
+	runtimeCfg, err := config.LoadRuntime(filepath.Join("..", "..", "config.yml"))
 	if err != nil {
-		t.Fatalf("config.Load() error = %v", err)
+		t.Fatalf("config.LoadRuntime() error = %v", err)
 	}
 
 	store, err := jobs.NewStore(filepath.Join(t.TempDir(), "jobs.json"))
@@ -87,7 +92,7 @@ func TestDashboardRendersStoredJobs(t *testing.T) {
 		t.Fatalf("store.Create() error = %v", err)
 	}
 
-	server := NewServer(cfg, "test-token", store, nil)
+	server := NewServer(runtimeCfg, store, nil)
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	rec := httptest.NewRecorder()
 
@@ -103,5 +108,75 @@ func TestDashboardRendersStoredJobs(t *testing.T) {
 	}
 	if !strings.Contains(body, "ZinoHub") {
 		t.Fatalf("dashboard repo missing: %s", body)
+	}
+}
+
+func TestConfigReloadRejectsInvalidConfigAndKeepsCurrent(t *testing.T) {
+	t.Setenv("TEST_TOKEN", "test-token")
+
+	configPath := filepath.Join(t.TempDir(), "config.yml")
+	validConfig := `
+server:
+  listen_address: ":8080"
+auth:
+  webhook_header: Authorization
+  webhook_token_env: TEST_TOKEN
+  webhook_token_prefix: Bearer
+hosts:
+  h1:
+    address: 127.0.0.1
+    transport: ssh
+    user: root
+repos:
+  r1:
+    provider: gitea
+    name: r1
+    allowed_refs: [main]
+checkouts:
+  c1:
+    repo: r1
+    host: h1
+    cwd: /tmp/repo
+targets:
+  t1:
+    checkout: c1
+    executor: docker-compose
+    workdir: /tmp/repo
+    watch_paths: ["**"]
+    steps: ["docker-compose up -d"]
+`
+	if err := os.WriteFile(configPath, []byte(validConfig), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	runtimeCfg, err := config.LoadRuntime(configPath)
+	if err != nil {
+		t.Fatalf("config.LoadRuntime() error = %v", err)
+	}
+
+	store, err := jobs.NewStore(filepath.Join(t.TempDir(), "jobs.json"))
+	if err != nil {
+		t.Fatalf("jobs.NewStore() error = %v", err)
+	}
+
+	server := NewServer(runtimeCfg, store, nil)
+
+	if err := os.WriteFile(configPath, []byte("not: [valid"), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/config/reload", nil)
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec := httptest.NewRecorder()
+
+	server.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("unexpected status %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	snapshot := runtimeCfg.Snapshot()
+	if got := len(snapshot.Config.Targets); got != 1 {
+		t.Fatalf("expected runtime to keep last good config, got %d targets", got)
 	}
 }

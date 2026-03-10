@@ -14,13 +14,12 @@ import (
 )
 
 type Server struct {
-	cfg          *config.Config
-	webhookToken string
-	jobStore     *jobs.Store
-	executor     executor
-	mux          *http.ServeMux
-	indexTmpl    *template.Template
-	detailTmpl   *template.Template
+	runtime    *config.Runtime
+	jobStore   *jobs.Store
+	executor   executor
+	mux        *http.ServeMux
+	indexTmpl  *template.Template
+	detailTmpl *template.Template
 }
 
 type executor interface {
@@ -51,7 +50,7 @@ type detailView struct {
 	FailedSteps    int
 }
 
-func NewServer(cfg *config.Config, webhookToken string, jobStore *jobs.Store, exec executor) *Server {
+func NewServer(runtime *config.Runtime, jobStore *jobs.Store, exec executor) *Server {
 	funcs := template.FuncMap{
 		"formatTime":   formatTime,
 		"relativeTime": relativeTime,
@@ -61,13 +60,12 @@ func NewServer(cfg *config.Config, webhookToken string, jobStore *jobs.Store, ex
 	}
 
 	s := &Server{
-		cfg:          cfg,
-		webhookToken: webhookToken,
-		jobStore:     jobStore,
-		executor:     exec,
-		mux:          http.NewServeMux(),
-		indexTmpl:    template.Must(template.New("index").Funcs(funcs).Parse(indexTemplate)),
-		detailTmpl:   template.Must(template.New("detail").Funcs(funcs).Parse(detailTemplate)),
+		runtime:    runtime,
+		jobStore:   jobStore,
+		executor:   exec,
+		mux:        http.NewServeMux(),
+		indexTmpl:  template.Must(template.New("index").Funcs(funcs).Parse(indexTemplate)),
+		detailTmpl: template.Must(template.New("detail").Funcs(funcs).Parse(detailTemplate)),
 	}
 
 	s.routes()
@@ -84,6 +82,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /jobs/{id}", s.handleJobDetail)
 	s.mux.HandleFunc("GET /api/jobs", s.handleJobsAPI)
 	s.mux.HandleFunc("GET /api/jobs/{id}", s.handleJobAPI)
+	s.mux.HandleFunc("POST /api/config/reload", s.handleConfigReload)
 	s.mux.HandleFunc("POST /webhooks/gitea", s.handleGiteaWebhook)
 }
 
@@ -140,11 +139,8 @@ func (s *Server) handleJobAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGiteaWebhook(w http.ResponseWriter, r *http.Request) {
-	if got := r.Header.Get(s.cfg.Auth.WebhookHeader); got == "" {
-		http.Error(w, "missing webhook token header", http.StatusUnauthorized)
-		return
-	} else if !s.cfg.WebhookTokenMatches(got, s.webhookToken) {
-		http.Error(w, "invalid webhook token", http.StatusUnauthorized)
+	snapshot, ok := s.authenticate(w, r)
+	if !ok {
 		return
 	}
 
@@ -154,7 +150,7 @@ func (s *Server) handleGiteaWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	plan, err := planner.PlanGiteaPush(s.cfg, payload)
+	plan, err := planner.PlanGiteaPush(snapshot.Config, payload)
 	if err != nil {
 		rejectedJob, storeErr := s.jobStore.Create(jobs.Job{
 			Trigger:      "gitea-push",
@@ -203,6 +199,45 @@ func (s *Server) handleGiteaWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusAccepted, job)
+}
+
+func (s *Server) handleConfigReload(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.authenticate(w, r); !ok {
+		return
+	}
+
+	snapshot, err := s.runtime.Reload()
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"status": "reload_failed",
+			"error":  err.Error(),
+		})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":         "reloaded",
+		"loaded_at":      snapshot.LoadedAt,
+		"hosts":          len(snapshot.Config.Hosts),
+		"repos":          len(snapshot.Config.Repos),
+		"checkouts":      len(snapshot.Config.Checkouts),
+		"targets":        len(snapshot.Config.Targets),
+		"rollout_groups": len(snapshot.Config.RolloutGroups),
+	})
+}
+
+func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (config.Snapshot, bool) {
+	snapshot := s.runtime.Snapshot()
+
+	if got := r.Header.Get(snapshot.Config.Auth.WebhookHeader); got == "" {
+		http.Error(w, "missing webhook token header", http.StatusUnauthorized)
+		return config.Snapshot{}, false
+	} else if !snapshot.Config.WebhookTokenMatches(got, snapshot.WebhookToken) {
+		http.Error(w, "invalid webhook token", http.StatusUnauthorized)
+		return config.Snapshot{}, false
+	}
+
+	return snapshot, true
 }
 
 func buildStats(items []jobs.Job) dashboardStats {

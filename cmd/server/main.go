@@ -16,14 +16,9 @@ func main() {
 	configPath := flag.String("config", "config.yml", "path to the runtime config")
 	flag.Parse()
 
-	cfg, err := config.Load(*configPath)
+	runtimeCfg, err := config.LoadRuntime(*configPath)
 	if err != nil {
-		log.Fatalf("load config: %v", err)
-	}
-
-	webhookToken, err := cfg.WebhookToken()
-	if err != nil {
-		log.Fatalf("resolve webhook token: %v", err)
+		log.Fatalf("load runtime config: %v", err)
 	}
 
 	jobStore, err := jobs.NewStore(filepath.Join(".data", "jobs.json"))
@@ -31,19 +26,20 @@ func main() {
 		log.Fatalf("create job store: %v", err)
 	}
 
-	engine := deploy.NewEngine(cfg, jobStore, deploy.SSHRunner{})
+	engine := deploy.NewEngine(runtimeCfg, jobStore, deploy.SSHRunner{})
+	snapshot := runtimeCfg.Snapshot()
 
 	log.Printf(
 		"starting zino-ci on %s with %d hosts, %d repos, %d checkouts, %d targets",
-		cfg.Server.ListenAddress,
-		len(cfg.Hosts),
-		len(cfg.Repos),
-		len(cfg.Checkouts),
-		len(cfg.Targets),
+		snapshot.Config.Server.ListenAddress,
+		len(snapshot.Config.Hosts),
+		len(snapshot.Config.Repos),
+		len(snapshot.Config.Checkouts),
+		len(snapshot.Config.Targets),
 	)
 
-	server := api.NewServer(cfg, webhookToken, jobStore, engine)
-	if err := http.ListenAndServe(cfg.Server.ListenAddress, server.Handler()); err != nil {
+	server := api.NewServer(runtimeCfg, jobStore, engine)
+	if err := http.ListenAndServe(snapshot.Config.Server.ListenAddress, server.Handler()); err != nil {
 		log.Fatalf("serve: %v", err)
 	}
 }

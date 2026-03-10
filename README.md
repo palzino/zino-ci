@@ -26,6 +26,7 @@ Many small self-hosted environments end up with deployments spread across:
 
 - Config-driven host, repo, checkout, and target inventory
 - Shared-token authenticated webhook ingress
+- Hot config reload with last-good-config fallback
 - Path-based planning from repo events to deployment targets
 - Branch/ref allowlists with glob support such as `feature-*`
 - Checkout-level and target-level locking
@@ -124,6 +125,15 @@ go run ./cmd/server -config config.yml
 
 By default it listens on `:8080`.
 
+Hot reload the config without restarting the process:
+
+```bash
+curl -X POST http://localhost:8080/api/config/reload \
+  -H 'Authorization: Bearer replace-me'
+```
+
+If the new config is invalid, the reload is rejected and the service keeps the last known good configuration.
+
 ## UI and API
 
 HTML routes:
@@ -136,6 +146,7 @@ JSON routes:
 
 - `GET /api/jobs`
 - `GET /api/jobs/{id}`
+- `POST /api/config/reload`
 
 Webhook ingress:
 
@@ -275,6 +286,8 @@ For Git-backed checkouts, the current sync sequence is:
 
 Then the selected executor runs target-specific commands.
 
+For checkouts with `sync_mode: none`, the Git sync phase is skipped and the target runs only its configured executor steps.
+
 Current job states:
 
 - `planned`
@@ -340,6 +353,8 @@ curl -X POST http://localhost:8080/webhooks/gitea \
   }'
 ```
 
+The same auth header is also used for `POST /api/config/reload`.
+
 ## GitHub Actions Usage
 
 `zino-ci` can be triggered from GitHub Actions as the CD step after a successful build.
@@ -382,6 +397,7 @@ This keeps the blast radius smaller than a generic remote command runner, but it
 
 - No native GitHub webhook signature verification
 - No native Gitea HMAC verification
+- Reloading `server.listen_address` does not move the already-running HTTP listener; that still requires a process restart
 - No retry queue
 - No rollback automation
 - No cancellation API

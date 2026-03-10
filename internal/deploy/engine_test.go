@@ -39,9 +39,11 @@ func (f *fakeRemote) Run(ctx context.Context, host config.Host, workdir, command
 }
 
 func TestEngineRunsOpenRCBuildJobToSuccess(t *testing.T) {
-	cfg, err := config.Load(filepath.Join("..", "..", "config.yml"))
+	t.Setenv("ZINO_DEPLOY_TOKEN", "test-token")
+
+	runtimeCfg, err := config.LoadRuntime(filepath.Join("..", "..", "config.yml"))
 	if err != nil {
-		t.Fatalf("config.Load() error = %v", err)
+		t.Fatalf("config.LoadRuntime() error = %v", err)
 	}
 
 	store, err := jobs.NewStore(filepath.Join(t.TempDir(), "jobs.json"))
@@ -62,7 +64,7 @@ func TestEngineRunsOpenRCBuildJobToSuccess(t *testing.T) {
 	}
 
 	remote := &fakeRemote{fail: map[string]error{}}
-	engine := NewEngine(cfg, store, remote)
+	engine := NewEngine(runtimeCfg, store, remote)
 	engine.timeout = 2 * time.Second
 
 	engine.run(job.ID, planner.Plan{
@@ -72,7 +74,7 @@ func TestEngineRunsOpenRCBuildJobToSuccess(t *testing.T) {
 		Targets:      []string{"zinohub"},
 		Checkouts:    []string{"zinohub-alpine"},
 		ChangedPaths: []string{"zinohub/main.go"},
-	})
+	}, runtimeCfg.Snapshot().Config)
 
 	got, ok := store.Get(job.ID)
 	if !ok {
@@ -90,9 +92,11 @@ func TestEngineRunsOpenRCBuildJobToSuccess(t *testing.T) {
 }
 
 func TestEngineMarksJobFailedWhenCommandFails(t *testing.T) {
-	cfg, err := config.Load(filepath.Join("..", "..", "config.yml"))
+	t.Setenv("ZINO_DEPLOY_TOKEN", "test-token")
+
+	runtimeCfg, err := config.LoadRuntime(filepath.Join("..", "..", "config.yml"))
 	if err != nil {
-		t.Fatalf("config.Load() error = %v", err)
+		t.Fatalf("config.LoadRuntime() error = %v", err)
 	}
 
 	store, err := jobs.NewStore(filepath.Join(t.TempDir(), "jobs.json"))
@@ -117,7 +121,7 @@ func TestEngineMarksJobFailedWhenCommandFails(t *testing.T) {
 			"service zinohub stop": errors.New("service failed"),
 		},
 	}
-	engine := NewEngine(cfg, store, remote)
+	engine := NewEngine(runtimeCfg, store, remote)
 	engine.timeout = 2 * time.Second
 
 	engine.run(job.ID, planner.Plan{
@@ -127,7 +131,7 @@ func TestEngineMarksJobFailedWhenCommandFails(t *testing.T) {
 		Targets:      []string{"zinohub"},
 		Checkouts:    []string{"zinohub-alpine"},
 		ChangedPaths: []string{"zinohub/main.go"},
-	})
+	}, runtimeCfg.Snapshot().Config)
 
 	got, ok := store.Get(job.ID)
 	if !ok {
@@ -148,9 +152,11 @@ func TestEngineMarksJobFailedWhenCommandFails(t *testing.T) {
 }
 
 func TestEngineSkipsGitSyncForCheckoutWithoutSync(t *testing.T) {
-	cfg, err := config.Load(filepath.Join("..", "..", "config.yml"))
+	t.Setenv("ZINO_DEPLOY_TOKEN", "test-token")
+
+	runtimeCfg, err := config.LoadRuntime(filepath.Join("..", "..", "config.yml"))
 	if err != nil {
-		t.Fatalf("config.Load() error = %v", err)
+		t.Fatalf("config.LoadRuntime() error = %v", err)
 	}
 
 	store, err := jobs.NewStore(filepath.Join(t.TempDir(), "jobs.json"))
@@ -171,7 +177,7 @@ func TestEngineSkipsGitSyncForCheckoutWithoutSync(t *testing.T) {
 	}
 
 	remote := &fakeRemote{fail: map[string]error{}}
-	engine := NewEngine(cfg, store, remote)
+	engine := NewEngine(runtimeCfg, store, remote)
 	engine.timeout = 2 * time.Second
 
 	engine.run(job.ID, planner.Plan{
@@ -181,7 +187,7 @@ func TestEngineSkipsGitSyncForCheckoutWithoutSync(t *testing.T) {
 		Targets:      []string{"marketplays"},
 		Checkouts:    []string{"marketplays-prod"},
 		ChangedPaths: []string{"Dockerfile"},
-	})
+	}, runtimeCfg.Snapshot().Config)
 
 	got, ok := store.Get(job.ID)
 	if !ok {
