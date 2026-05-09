@@ -124,7 +124,7 @@ checkouts:
   nginx-proxy:
     repo: nginx-config
     host: nginx
-    cwd: /etc/nginx/conf.d
+    cwd: /etc/nginx/http.d
 
   obs-stack:
     repo: obs
