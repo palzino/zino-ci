@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"html/template"
@@ -8,8 +9,14 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+
 	"zino-ci/internal/config"
 	"zino-ci/internal/jobs"
+	"zino-ci/internal/observability"
 	"zino-ci/internal/planner"
 )
 
@@ -23,7 +30,7 @@ type Server struct {
 }
 
 type executor interface {
-	Start(jobID string, plan planner.Plan)
+	Start(ctx context.Context, jobID string, plan planner.Plan)
 }
 
 type indexView struct {
@@ -139,33 +146,60 @@ func (s *Server) handleJobAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGiteaWebhook(w http.ResponseWriter, r *http.Request) {
+	ctx, span := otel.Tracer("zino-ci/api").Start(r.Context(), "webhook.gitea")
+	defer span.End()
+
 	snapshot, ok := s.authenticate(w, r)
 	if !ok {
+		observability.RecordWebhook(ctx, "gitea", "", "", "auth_failed")
+		span.SetStatus(codes.Error, "webhook authentication failed")
 		return
 	}
 
 	var payload planner.GiteaPushPayload
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		observability.RecordWebhook(ctx, "gitea", "", "", "decode_failed")
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		http.Error(w, fmt.Sprintf("decode payload: %v", err), http.StatusBadRequest)
 		return
 	}
 
+	repoName := payload.Repository.Name
+	ref := planner.NormalizeRef(payload.Ref)
+	span.SetAttributes(
+		attribute.String("webhook.provider", "gitea"),
+		attribute.String("repo.name", repoName),
+		attribute.String("git.ref", ref),
+		attribute.String("git.before", payload.Before),
+		attribute.String("git.after", payload.After),
+		attribute.Int("commit.count", len(payload.Commits)),
+	)
+
 	plan, err := planner.PlanGiteaPush(snapshot.Config, payload)
 	if err != nil {
+		observability.RecordWebhook(ctx, "gitea", repoName, ref, "rejected")
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		carrier := propagation.MapCarrier{}
+		otel.GetTextMapPropagator().Inject(ctx, carrier)
 		rejectedJob, storeErr := s.jobStore.Create(jobs.Job{
 			Trigger:      "gitea-push",
-			Repo:         payload.Repository.Name,
-			Ref:          planner.NormalizeRef(payload.Ref),
+			Repo:         repoName,
+			Ref:          ref,
 			Before:       payload.Before,
 			After:        payload.After,
 			Status:       jobs.StatusRejected,
 			Message:      err.Error(),
+			Traceparent:  carrier["traceparent"],
 			ChangedPaths: planner.ChangedPaths(payload),
 		})
 		if storeErr != nil {
+			span.RecordError(storeErr)
 			http.Error(w, fmt.Sprintf("store rejected job: %v", storeErr), http.StatusInternalServerError)
 			return
 		}
+		observability.RecordJobTerminal(ctx, repoName, ref, string(jobs.StatusRejected), nil)
 
 		writeJSON(w, http.StatusBadRequest, rejectedJob)
 		return
@@ -176,6 +210,8 @@ func (s *Server) handleGiteaWebhook(w http.ResponseWriter, r *http.Request) {
 		jobStatus = jobs.StatusNoOp
 	}
 
+	carrier := propagation.MapCarrier{}
+	otel.GetTextMapPropagator().Inject(ctx, carrier)
 	job, err := s.jobStore.Create(jobs.Job{
 		Trigger:       "gitea-push",
 		Repo:          plan.RepoName,
@@ -184,18 +220,35 @@ func (s *Server) handleGiteaWebhook(w http.ResponseWriter, r *http.Request) {
 		After:         payload.After,
 		Status:        jobStatus,
 		Message:       plan.Message,
+		Traceparent:   carrier["traceparent"],
 		ChangedPaths:  plan.ChangedPaths,
 		Targets:       plan.Targets,
 		Checkouts:     plan.Checkouts,
 		RolloutGroups: plan.RolloutGroups,
 	})
 	if err != nil {
+		observability.RecordWebhook(ctx, "gitea", repoName, ref, "store_failed")
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		http.Error(w, fmt.Sprintf("store job: %v", err), http.StatusInternalServerError)
 		return
 	}
 
+	span.SetAttributes(
+		attribute.String("job.id", job.ID),
+		attribute.String("job.status", string(jobStatus)),
+		attribute.Int("job.targets", len(plan.Targets)),
+		attribute.Int("job.checkouts", len(plan.Checkouts)),
+	)
+	if jobStatus == jobs.StatusNoOp {
+		observability.RecordWebhook(ctx, "gitea", repoName, ref, "no_op")
+		observability.RecordJobTerminal(ctx, plan.RepoName, plan.Ref, string(jobs.StatusNoOp), nil)
+	} else {
+		observability.RecordWebhook(ctx, "gitea", repoName, ref, "planned")
+	}
+
 	if s.executor != nil && jobStatus == jobs.StatusPlanned {
-		s.executor.Start(job.ID, plan)
+		s.executor.Start(ctx, job.ID, plan)
 	}
 
 	writeJSON(w, http.StatusAccepted, job)

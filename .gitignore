@@ -36,3 +36,4 @@ service-file
 # Editor/IDE
 # .idea/
 # .vscode/
+.terraform/

@@ -1,0 +1,241 @@
+terraform {
+  required_providers {
+    grafana = {
+      source  = "grafana/grafana"
+      version = ">= 2.19.0"
+    }
+  }
+}
+
+provider "grafana" {
+  alias = "grafana"
+
+  url  = var.grafana_url
+  auth = var.grafana_auth
+}
+
+variable "grafana_url" {
+  type    = string
+  default = "https://monitoring.palvir.dev"
+}
+
+variable "grafana_auth" {
+  type      = string
+  sensitive = true
+  default   = "glsa_AEF8OsbIzwY94FeUQHDpKr6gwGXXjKYO_aea65792"
+}
+
+variable "prometheus_datasource_uid" {
+  type    = string
+  default = "prometheus"
+}
+
+variable "email_to" {
+  type    = string
+  default = "emails@palvir.dev"
+}
+
+resource "grafana_folder" "zino_ci" {
+  provider = grafana.grafana
+
+  title = "zino-ci"
+}
+
+resource "grafana_dashboard" "zino_ci_overview" {
+  provider = grafana.grafana
+
+  folder = grafana_folder.zino_ci.id
+  config_json = templatefile("${path.module}/dashboards/zino-ci-overview.json.tftpl", {
+    prometheus_uid = var.prometheus_datasource_uid
+  })
+}
+
+resource "grafana_contact_point" "zino_ci_email" {
+  provider = grafana.grafana
+
+  name = "zino-ci deployment email"
+
+  email {
+    addresses               = [var.email_to]
+    single_email            = true
+    disable_resolve_message = false
+    subject                 = "zino-ci deployment alert"
+    message                 = "{{ len .Alerts.Firing }} zino-ci deployment alert(s) firing."
+  }
+}
+
+resource "grafana_rule_group" "zino_ci_service_levels" {
+  provider = grafana.grafana
+
+  name             = "zino-ci service levels"
+  folder_uid       = grafana_folder.zino_ci.uid
+  interval_seconds = 60
+
+  rule {
+    name      = "Failed deployment ratio above 5%"
+    condition = "C"
+    for       = "5m"
+
+    data {
+      ref_id         = "A"
+      datasource_uid = var.prometheus_datasource_uid
+
+      relative_time_range {
+        from = 3600
+        to   = 0
+      }
+
+      model = jsonencode({
+        expr          = "sum(rate(zino_ci_jobs_completed_total{status=\"failed\"}[1h])) / clamp_min(sum(rate(zino_ci_jobs_completed_total{status=~\"failed|succeeded\"}[1h])), 0.001)"
+        instant       = true
+        intervalMs    = 1000
+        maxDataPoints = 43200
+        refId         = "A"
+      })
+    }
+
+    data {
+      ref_id         = "C"
+      datasource_uid = "__expr__"
+
+      relative_time_range {
+        from = 0
+        to   = 0
+      }
+
+      model = jsonencode({
+        conditions = [{
+          evaluator = {
+            params = [0.05]
+            type   = "gt"
+          }
+          operator = {
+            type = "and"
+          }
+          query = {
+            params = ["A"]
+          }
+          reducer = {
+            params = []
+            type   = "last"
+          }
+          type = "query"
+        }]
+        datasource = {
+          type = "__expr__"
+          uid  = "__expr__"
+        }
+        expression    = "A"
+        intervalMs    = 1000
+        maxDataPoints = 43200
+        refId         = "C"
+        type          = "threshold"
+      })
+    }
+
+    no_data_state  = "NoData"
+    exec_err_state = "Error"
+
+    annotations = {
+      summary     = "zino-ci failed deployment ratio is above 5% over the last hour."
+      description = "Investigate recent failed jobs and target step output in the zino-ci dashboard."
+    }
+
+    labels = {
+      service = "zino-ci"
+      slo     = "deployment_success"
+    }
+
+    notification_settings {
+      contact_point   = grafana_contact_point.zino_ci_email.name
+      group_by        = ["alertname", "service"]
+      group_wait      = "30s"
+      group_interval  = "5m"
+      repeat_interval = "4h"
+    }
+  }
+
+  rule {
+    name      = "Any failed deployment in 15 minutes"
+    condition = "C"
+    for       = "1m"
+
+    data {
+      ref_id         = "A"
+      datasource_uid = var.prometheus_datasource_uid
+
+      relative_time_range {
+        from = 900
+        to   = 0
+      }
+
+      model = jsonencode({
+        expr          = "sum(increase(zino_ci_jobs_completed_total{status=\"failed\"}[15m]))"
+        instant       = true
+        intervalMs    = 1000
+        maxDataPoints = 43200
+        refId         = "A"
+      })
+    }
+
+    data {
+      ref_id         = "C"
+      datasource_uid = "__expr__"
+
+      relative_time_range {
+        from = 0
+        to   = 0
+      }
+
+      model = jsonencode({
+        conditions = [{
+          evaluator = {
+            params = [0]
+            type   = "gt"
+          }
+          operator = {
+            type = "and"
+          }
+          query = {
+            params = ["A"]
+          }
+          reducer = {
+            params = []
+            type   = "last"
+          }
+          type = "query"
+        }]
+        datasource = {
+          type = "__expr__"
+          uid  = "__expr__"
+        }
+        expression    = "A"
+        intervalMs    = 1000
+        maxDataPoints = 43200
+        refId         = "C"
+        type          = "threshold"
+      })
+    }
+
+    no_data_state  = "OK"
+    exec_err_state = "Error"
+
+    annotations = {
+      summary     = "zino-ci recorded at least one failed deployment in the last 15 minutes."
+      description = "Open the zino-ci dashboard and inspect the failed job step output."
+    }
+
+    labels = {
+      service = "zino-ci"
+      slo     = "deployment_failure"
+    }
+
+    notification_settings {
+      contact_point   = grafana_contact_point.zino_ci_email.name
+      group_by        = ["alertname", "service"]
+      group_wait      = "30s"
+      group_interval  = "5m"
+      repeat_interval = "4h"
+    }
+  }
+}

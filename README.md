@@ -27,23 +27,106 @@ Many small self-hosted environments end up with deployments spread across:
 - Config-driven host, repo, checkout, and target inventory
 - Shared-token authenticated webhook ingress
 - Hot config reload with last-good-config fallback
-- Path-based planning from repo events to deployment targets
+- **Path-based planning**: only targets whose `watch_paths` intersect the webhook’s changed-file list are rebuilt or deployed
 - Branch/ref allowlists with glob support such as `feature-*`
 - Checkout-level and target-level locking
 - SSH-based remote execution
-- Multiple executor types
+- Multiple executor types (including `systemd-build` for Ubuntu hosts with existing systemd units)
 - Recorded job history with step-level logs
 - Server-rendered dashboard and job detail pages
 - JSON APIs for jobs and job detail
 
-## Current Executor Types
+## Path-based rebuilds and deploys
 
-- `docker-compose`
-- `openrc-build`
-- `systemd-build`
-- `file-sync`
-- `nginx-git`
-- `git-compose`
+Deployments are driven by **which paths changed** in the push payload, not by “always run everything.”
+
+### Where changed paths come from
+
+The planner collects paths from:
+
+- `commits[*].added`, `commits[*].modified`, `commits[*].removed`
+- the same three fields on `head_commit`, if present
+
+Paths are de-duplicated and sorted. **If this list is empty**, no target matches and the job is recorded as `no-op` (nothing is executed). Callers that omit file lists—common with minimal GitHub Actions payloads—will see `no-op` until they send real path data (for example from `git diff`).
+
+### How a target is selected
+
+For each target:
+
+1. The target’s checkout must belong to the **same repo** as the webhook (`checkouts.<name>.repo` matches the configured repo key whose `name` equals `repository.name` from the payload).
+2. At least one changed path must match **at least one** `watch_paths` pattern.
+3. That path must **not** match any `ignore_paths` pattern (ignored paths do not count as a match).
+
+If multiple paths change, **any** qualifying path is enough to include the target. Multiple targets can match a single push (for example ZinoHub changes under both `zinohub/**` and `stack/downloading/x-downloader-api/**` can trigger two binaries on the same or different checkouts).
+
+### Path pattern syntax
+
+Patterns are evaluated in `internal/planner`:
+
+| Pattern | Meaning |
+|--------|---------|
+| `**` | Matches any path (typical for “this whole checkout is one deploy unit,” e.g. Compose stacks). |
+| `some/prefix/**` | Matches the directory itself and anything under it (`some/prefix` or `some/prefix/...`). |
+| Anything else | Go’s `path.Match` rules (`*`, `?`, `[...]`), evaluated against the full path string from the webhook. |
+
+`allowed_refs` uses the same matcher: list entries can be exact branch names or globs like `feature-*`.
+
+### Ref normalization
+
+`refs/heads/main` becomes `main`. Other refs (for example `refs/tags/v1.0`) are normalized with the last path segment (`v1.0`). The result must appear in the repo’s `allowed_refs`.
+
+### Execution grouping
+
+Matched targets are grouped by **checkout**. For each checkout (in sorted order):
+
+1. If `sync_mode` is not `none`, the repo at `cwd` is synced to the webhook ref (`git fetch`, `git checkout <ref>`, `git reset --hard origin/<ref>`, `git rev-parse HEAD`).
+2. Each matched target on that checkout runs in sorted target name order.
+
+`rollout_groups` are computed for **recording** on the job (which named rollout touched at least one matched target). They do not change execution order today.
+
+## Systemd units and `systemd-build`
+
+This repository does **not** ship systemd unit files (`.service`, `.path`, `.timer`). You maintain units on the target host as you already do for production.
+
+`systemd-build` is the executor for **build a binary in the git workdir, swap it into place, restart a systemd-managed service**. It runs whatever commands you put in config over SSH.
+
+### Required config
+
+Validation (`internal/config`) requires:
+
+- `service` — human-oriented name of the unit (e.g. `broker.service`); required for schema consistency alongside other build executors.
+- `workdir` — directory on the remote host where `build_steps` run (usually the app subdirectory inside the checkout).
+- `build_steps` — non-empty list (e.g. `go build -o temp .`).
+- `deploy_steps` — non-empty list; typically **only** file moves that replace the running binary while the service is stopped.
+- `service_control.stop` and `service_control.start` — full shell commands, often `sudo systemctl stop …` / `sudo systemctl start …` when SSH logs in as a non-root user.
+
+### Execution order (important)
+
+For `systemd-build`, the engine runs:
+
+1. All `build_steps` (while the service may still be running).
+2. `service_control.stop` (single step).
+3. All `deploy_steps`.
+4. `service_control.start` (single step).
+
+So **do not** put `systemctl stop`/`start` inside `deploy_steps` for this executor; use `service_control` so stop/start bracket the binary swap.
+
+### Comparison with `openrc-build`
+
+`openrc-build` runs `build_steps` then **only** `deploy_steps`. On Alpine/OpenRC hosts, stop/start/rename commands normally live inside `deploy_steps` (e.g. `service myapp stop`, `mv temp main`, `service myapp start`). There is no separate `service_control` block.
+
+### Example (from `config.yml`)
+
+The `broker-api` target uses Ubuntu + systemd: build in `stack/downloading/download-webhook-api`, stop `broker.service`, swap the binary, start the service again via `sudo systemctl`.
+
+## Current executor types
+
+- `docker-compose` — run configured `steps` in `workdir` (often pull / down / up).
+- `openrc-build` — `build_steps` then `deploy_steps` (typically includes OpenRC `service` commands).
+- `systemd-build` — `build_steps`, then `service_control.stop`, `deploy_steps`, then `service_control.start`.
+- `file-sync` — `cp` (and optional `chmod`) for small artifact-style deploys.
+- `nginx-git` — `config_test_command` then `reload_command` from the checkout `cwd` (after git sync).
+- `git-compose` — after sync, `docker compose -f <compose_file> up -d <allowed_services…>` from checkout `cwd`.
 
 ## Architecture
 
@@ -69,25 +152,20 @@ Runtime model:
 - the VM connects outward to managed hosts over SSH
 - hosts do not run local agents
 
-## What It Manages Today
+## What it manages today
 
-The current config models:
+The sample `config.yml` models:
 
-- Docker Compose deployments
-- Alpine/OpenRC build-and-restart services
-- Ubuntu/systemd build-and-restart services
-- file sync artifacts
+- Docker Compose deployments on a dedicated host
+- Alpine/OpenRC build-and-restart for ZinoHub components
+- Ubuntu/systemd build-and-restart (`broker-api`)
+- `file-sync` for a script artifact
 - Nginx config test + reload
-- repo-backed Compose reconciliation for `obs`
+- Selective Compose reconciliation for `obs` via `git-compose` and narrow `watch_paths`
 
-The current estate in `config.yml` includes:
+Repos referenced there include: `marketplays`, `Zfit-WorkOut-Planner`, `blogv2`, `ZinoHub` (key `zinohub`), `nginx-config`, and `obs`. Names in `repos.*.name` must match the webhook’s `repository.name` exactly.
 
-- `marketplays`
-- `ZinoHub`
-- `nginx-config`
-- `obs`
-
-## Project Layout
+## Project layout
 
 ```text
 cmd/server             Main HTTP server
@@ -101,7 +179,7 @@ config.yml             Runtime inventory and deployment config
 .data/jobs.json        Local persisted job history
 ```
 
-## Quick Start
+## Quick start
 
 Requirements:
 
@@ -150,16 +228,18 @@ JSON routes:
 
 Webhook ingress:
 
-- `POST /webhooks/gitea`
+- `POST /webhooks/gitea` — accepts any caller that sends a compatible JSON body (name is historical).
 
-The current web UI includes:
+Successful webhook handling returns **202 Accepted** with the created job (`planned`, `no-op`, or after persistence of a `rejected`-status job for planner errors, **400** with the stored job). Auth failures return **401**.
+
+The web UI includes:
 
 - job counts by status
 - active run visibility
 - detailed execution timeline
 - per-step output
 
-## Config Model
+## Config model
 
 Top-level config sections:
 
@@ -173,7 +253,7 @@ Top-level config sections:
 
 ### Hosts
 
-Hosts define the SSH surface:
+Hosts define the SSH surface. `capabilities` is **documentation for operators** today; the dispatcher does not enforce it.
 
 ```yaml
 hosts:
@@ -198,7 +278,7 @@ repos:
       - feature-*
 ```
 
-`allowed_refs` supports glob-style matching.
+`allowed_refs` supports glob-style matching (same rules as path patterns where applicable).
 
 ### Checkouts
 
@@ -213,22 +293,25 @@ checkouts:
     sync_mode: git
 ```
 
+Default `sync_mode` is `git` if omitted.
+
 Supported `sync_mode` values:
 
-- `git`
-- `none`
-
-Use `sync_mode: none` when the target host is not a Git checkout and should only run deployment commands. `marketplays` is currently modeled this way.
+- `git` — sync with `git fetch` / `checkout` / `reset --hard` to `origin/<ref>` before targets run.
+- `none` — skip git sync; only executor steps run (used when the host directory is not updated by this dispatcher, e.g. some Docker-only checkouts).
 
 ### Targets
 
-Targets define what can actually run:
+Targets define what can run when paths match.
+
+**OpenRC-style** (stop/start inside `deploy_steps`):
 
 ```yaml
 targets:
   zinohub:
     checkout: zinohub-alpine
     executor: openrc-build
+    service: zinohub
     workdir: /root/zinohub/zinohub
     watch_paths:
       - zinohub/**
@@ -238,16 +321,39 @@ targets:
       - go build -o temp .
     deploy_steps:
       - service zinohub stop
-      - mv zinohub zinohub.backup
-      - mv temp zinohub
+      - mv main main.backup
+      - mv temp main
       - service zinohub start
 ```
 
-Targets are matched by changed paths. If no target matches, the job is recorded as `no-op`.
+**systemd-style** (stop/start via `service_control`):
 
-### Rollout Groups
+```yaml
+targets:
+  broker-api:
+    checkout: zinohub-ubuntu
+    executor: systemd-build
+    service: broker.service
+    workdir: /home/nino/zinohub/stack/downloading/download-webhook-api
+    watch_paths:
+      - stack/downloading/download-webhook-api/**
+    ignore_paths:
+      - stack/downloading/download-webhook-api/deployment-procedure.md
+    build_steps:
+      - go build -o temp .
+    deploy_steps:
+      - mv download-webhook-api download-webhook-api.backup
+      - mv temp download-webhook-api
+    service_control:
+      stop: sudo systemctl stop broker.service
+      start: sudo systemctl start broker.service
+```
 
-Rollout groups provide a higher-level grouping for a repo/ref combination:
+If no target matches the changed paths, the job is recorded as `no-op` and no SSH commands run.
+
+### Rollout groups
+
+Rollout groups label jobs when a ref + repo group had any matched target:
 
 ```yaml
 rollout_groups:
@@ -261,34 +367,34 @@ rollout_groups:
       - completed-download-script
 ```
 
-## How Planning Works
+## How planning works
 
 When a push-style request arrives:
 
-1. The request token is validated.
-2. The repo is resolved from `repository.name`.
+1. The request token is validated (`auth.webhook_header` / `webhook_token_env` / optional `webhook_token_prefix`).
+2. The repo is resolved: `repository.name` must equal some `repos.*.name`.
 3. The ref is normalized from values like `refs/heads/main`.
 4. The normalized ref is checked against `allowed_refs`.
-5. Changed paths are collected.
-6. Each target's `watch_paths` and `ignore_paths` are evaluated.
+5. Changed paths are collected from commits (and optional `head_commit`).
+6. Each target’s `watch_paths` and `ignore_paths` are evaluated.
 7. Matching targets are grouped by checkout.
-8. A job is recorded as `rejected`, `no-op`, or `planned`.
-9. Planned jobs are executed in the background.
+8. A job is recorded as `rejected` (planner error), `no-op` (no targets), or `planned`.
+9. `planned` jobs are executed in the background.
 
-## How Execution Works
+## How execution works
 
-For Git-backed checkouts, the current sync sequence is:
+For Git-backed checkouts, the sync sequence is:
 
 1. `git fetch --all --prune`
 2. `git checkout <ref>`
 3. `git reset --hard origin/<ref>`
 4. `git rev-parse HEAD`
 
-Then the selected executor runs target-specific commands.
+Then the selected executor runs target-specific commands in `workdir` (or `cwd` for `nginx-git` / `git-compose` steps as implemented).
 
 For checkouts with `sync_mode: none`, the Git sync phase is skipped and the target runs only its configured executor steps.
 
-Current job states:
+Job states:
 
 - `planned`
 - `running`
@@ -300,24 +406,24 @@ Current job states:
 Each job stores:
 
 - repo and ref
-- before and after SHAs
+- `before` and `after` from the webhook payload (not re-fetched from the remote git host as separate fields)
 - changed paths
 - matched targets and checkouts
 - rollout groups
 - execution timestamps
 - step-level logs
 
-## Webhook Contract
+## Webhook contract
 
 Current auth model:
 
-- header: `Authorization`
-- token env var: `ZINO_DEPLOY_TOKEN`
+- header: configured by `auth.webhook_header` (default in sample config: `Authorization`)
+- token env var: `ZINO_DEPLOY_TOKEN` (or whatever `webhook_token_env` names)
 - accepted formats:
-  - `Authorization: Bearer <token>`
-  - `Authorization: <token>`
+  - `Authorization: Bearer <token>` when `webhook_token_prefix` is `Bearer`
+  - raw header value equal to the token
 
-The current push payload model expects:
+The push payload shape mirrors Gitea/GitHub-style hooks:
 
 - `ref`
 - `before`
@@ -353,21 +459,21 @@ curl -X POST http://localhost:8080/webhooks/gitea \
   }'
 ```
 
-The same auth header is also used for `POST /api/config/reload`.
+The same auth header is used for `POST /api/config/reload`.
 
-## GitHub Actions Usage
+## GitHub Actions usage
 
 `zino-ci` can be triggered from GitHub Actions as the CD step after a successful build.
 
 Important detail:
 
-- the planner matches on changed paths
-- GitHub Actions should compute changed paths with `git diff` and send them
+- the planner matches on **changed paths**
+- GitHub Actions should compute changed paths with `git diff` (or equivalent) and send them in `commits` / `head_commit`
 - sending commit metadata without `added`, `modified`, or `removed` arrays will produce a `no-op`
 
-This makes Actions a good fit for repos like `marketplays` where CI runs on GitHub and deployment happens elsewhere.
+That makes Actions a good fit for repos like `marketplays` where CI runs on GitHub and deployment happens elsewhere.
 
-## Nginx Example
+## Nginx example
 
 If you place `zino-ci` behind Nginx, make sure the auth header is preserved:
 
@@ -381,7 +487,7 @@ location /webhooks/gitea {
 }
 ```
 
-## Security Model
+## Security model
 
 Current design assumptions:
 
@@ -393,7 +499,7 @@ Current design assumptions:
 
 This keeps the blast radius smaller than a generic remote command runner, but it is still a privileged internal control plane.
 
-## Current Limitations
+## Current limitations
 
 - No native GitHub webhook signature verification
 - No native Gitea HMAC verification
@@ -405,6 +511,7 @@ This keeps the blast radius smaller than a generic remote command runner, but it
 - JSON-backed job store, not SQLite
 - `nginx-certbot` automation is not implemented
 - The webhook path name is still `/webhooks/gitea` even when used by non-Gitea callers
+- Host `capabilities` are not enforced by the engine
 
 ## Roadmap
 

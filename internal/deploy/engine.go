@@ -8,8 +8,16 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.uber.org/zap"
+
 	"zino-ci/internal/config"
 	"zino-ci/internal/jobs"
+	"zino-ci/internal/notify"
+	"zino-ci/internal/observability"
 	"zino-ci/internal/planner"
 )
 
@@ -22,7 +30,7 @@ type Engine struct {
 }
 
 type Executor interface {
-	Start(jobID string, plan planner.Plan)
+	Start(ctx context.Context, jobID string, plan planner.Plan)
 }
 
 type RemoteRunner interface {
@@ -39,13 +47,37 @@ func NewEngine(runtime *config.Runtime, store *jobs.Store, remote RemoteRunner) 
 	}
 }
 
-func (e *Engine) Start(jobID string, plan planner.Plan) {
+func (e *Engine) Start(ctx context.Context, jobID string, plan planner.Plan) {
 	snapshot := e.runtime.Snapshot()
-	go e.run(jobID, plan, snapshot.Config)
+	carrier := propagation.MapCarrier{}
+	otel.GetTextMapPropagator().Inject(ctx, carrier)
+	go e.runWithTraceparent(carrier["traceparent"], jobID, plan, snapshot.Config)
 }
 
 func (e *Engine) run(jobID string, plan planner.Plan, cfg *config.Config) {
-	ctx, cancel := context.WithTimeout(context.Background(), e.timeout)
+	e.runWithParent(context.Background(), jobID, plan, cfg)
+}
+
+func (e *Engine) runWithTraceparent(traceparent, jobID string, plan planner.Plan, cfg *config.Config) {
+	parent := context.Background()
+	if traceparent != "" {
+		parent = otel.GetTextMapPropagator().Extract(parent, propagation.MapCarrier{"traceparent": traceparent})
+	}
+	e.runWithParent(parent, jobID, plan, cfg)
+}
+
+func (e *Engine) runWithParent(parent context.Context, jobID string, plan planner.Plan, cfg *config.Config) {
+	traceCtx, span := otel.Tracer("zino-ci/deploy").Start(parent, "deploy.job")
+	defer span.End()
+	span.SetAttributes(
+		attribute.String("job.id", jobID),
+		attribute.String("repo.name", plan.RepoName),
+		attribute.String("git.ref", plan.Ref),
+		attribute.Int("target.count", len(plan.Targets)),
+		attribute.Int("checkout.count", len(plan.Checkouts)),
+	)
+
+	ctx, cancel := context.WithTimeout(traceCtx, e.timeout)
 	defer cancel()
 
 	startedAt := time.Now().UTC()
@@ -55,8 +87,17 @@ func (e *Engine) run(jobID string, plan planner.Plan, cfg *config.Config) {
 		job.ExecutionStartedAt = startedAt
 		return nil
 	}); err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		return
 	}
+	observability.RecordJobStarted(ctx, plan.RepoName, plan.Ref, plan.Targets)
+	observability.L().Info("deployment_job_started",
+		zap.String("job_id", jobID),
+		zap.String("repo", plan.RepoName),
+		zap.String("ref", plan.Ref),
+		zap.Strings("targets", plan.Targets),
+	)
 
 	if err := e.execute(ctx, jobID, plan, cfg); err != nil {
 		_, _ = e.store.Update(jobID, func(job *jobs.Job) error {
@@ -65,6 +106,24 @@ func (e *Engine) run(jobID string, plan planner.Plan, cfg *config.Config) {
 			job.ExecutionEndedAt = time.Now().UTC()
 			return nil
 		})
+		observability.RecordJobCompleted(ctx, plan.RepoName, plan.Ref, string(jobs.StatusFailed), plan.Targets, startedAt)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		observability.L().Error("deployment_job_failed",
+			zap.String("job_id", jobID),
+			zap.String("repo", plan.RepoName),
+			zap.String("ref", plan.Ref),
+			zap.Strings("targets", plan.Targets),
+			zap.Error(err),
+		)
+		emailCtx, cancelEmail := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancelEmail()
+		if emailErr := notify.SendDeploymentFailure(emailCtx, cfg.Email, jobID, plan.RepoName, plan.Ref, err.Error(), plan.Targets); emailErr != nil {
+			observability.L().Error("deployment_failure_email_failed",
+				zap.String("job_id", jobID),
+				zap.Error(emailErr),
+			)
+		}
 		return
 	}
 
@@ -74,6 +133,13 @@ func (e *Engine) run(jobID string, plan planner.Plan, cfg *config.Config) {
 		job.ExecutionEndedAt = time.Now().UTC()
 		return nil
 	})
+	observability.RecordJobCompleted(ctx, plan.RepoName, plan.Ref, string(jobs.StatusSucceeded), plan.Targets, startedAt)
+	observability.L().Info("deployment_job_succeeded",
+		zap.String("job_id", jobID),
+		zap.String("repo", plan.RepoName),
+		zap.String("ref", plan.Ref),
+		zap.Strings("targets", plan.Targets),
+	)
 }
 
 func (e *Engine) execute(ctx context.Context, jobID string, plan planner.Plan, cfg *config.Config) error {
@@ -199,6 +265,17 @@ func (e *Engine) executeTarget(ctx context.Context, jobID, targetName string, cf
 }
 
 func (e *Engine) runStep(ctx context.Context, jobID, scope, stepName string, host config.Host, workdir, command string) (string, error) {
+	ctx, span := otel.Tracer("zino-ci/deploy").Start(ctx, "deploy.step")
+	defer span.End()
+	span.SetAttributes(
+		attribute.String("job.id", jobID),
+		attribute.String("step.scope", scope),
+		attribute.String("step.name", stepName),
+		attribute.String("host.address", host.Address),
+		attribute.String("host.user", host.User),
+		attribute.String("workdir", workdir),
+	)
+
 	startedAt := time.Now().UTC()
 	output, err := e.remote.Run(ctx, host, workdir, command)
 	finishedAt := time.Now().UTC()
@@ -214,6 +291,8 @@ func (e *Engine) runStep(ctx context.Context, jobID, scope, stepName string, hos
 	}
 	if err != nil {
 		step.Status = jobs.StepFailed
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		if output == "" {
 			step.Output = err.Error()
 		} else {
@@ -231,8 +310,18 @@ func (e *Engine) runStep(ctx context.Context, jobID, scope, stepName string, hos
 		return nil
 	})
 	if updateErr != nil {
+		span.RecordError(updateErr)
+		span.SetStatus(codes.Error, updateErr.Error())
 		return output, updateErr
 	}
+	observability.RecordStepCompleted(ctx, scope, stepName, string(step.Status), startedAt, finishedAt)
+	observability.L().Info("deployment_step_completed",
+		zap.String("job_id", jobID),
+		zap.String("scope", scope),
+		zap.String("step", stepName),
+		zap.String("status", string(step.Status)),
+		zap.Duration("duration", finishedAt.Sub(startedAt)),
+	)
 	if err != nil {
 		return output, fmt.Errorf("%s on %s failed: %w", stepName, scope, err)
 	}

@@ -21,6 +21,8 @@ var supportedExecutors = map[string]struct{}{
 type Config struct {
 	Server        ServerConfig            `yaml:"server"`
 	Auth          AuthConfig              `yaml:"auth"`
+	Observability ObservabilityConfig     `yaml:"obs"`
+	Email         EmailConfig             `yaml:"email"`
 	Hosts         map[string]Host         `yaml:"hosts"`
 	Repos         map[string]Repo         `yaml:"repos"`
 	Checkouts     map[string]Checkout     `yaml:"checkouts"`
@@ -36,6 +38,24 @@ type AuthConfig struct {
 	WebhookHeader      string `yaml:"webhook_header"`
 	WebhookTokenEnv    string `yaml:"webhook_token_env"`
 	WebhookTokenPrefix string `yaml:"webhook_token_prefix"`
+}
+
+type ObservabilityConfig struct {
+	ServiceName       string  `yaml:"service_name"`
+	ServiceVersion    string  `yaml:"service_version"`
+	Environment       string  `yaml:"environment"`
+	OTelCollectorHost string  `yaml:"otel_collector_host"`
+	OTelCollectorPort string  `yaml:"otel_collector_port"`
+	TraceSampleRate   float64 `yaml:"trace_sample_rate"`
+}
+
+type EmailConfig struct {
+	Host     string `yaml:"host"`
+	Port     string `yaml:"port"`
+	Username string `yaml:"username"`
+	Password string `yaml:"password"`
+	From     string `yaml:"from"`
+	To       string `yaml:"to"`
 }
 
 type Host struct {
@@ -96,6 +116,11 @@ type RolloutGroup struct {
 func Load(path string) (*Config, error) {
 	payload, err := os.ReadFile(path)
 	if err != nil {
+		if os.IsNotExist(err) && path == "config.yaml" {
+			payload, err = os.ReadFile("config.yml")
+		}
+	}
+	if err != nil {
 		return nil, fmt.Errorf("read config: %w", err)
 	}
 
@@ -137,9 +162,39 @@ func (c *Config) WebhookTokenMatches(headerValue, token string) bool {
 	return prefix != "" && headerValue == prefix+" "+token
 }
 
+func (o ObservabilityConfig) CollectorEndpoint() string {
+	host := strings.TrimSpace(o.OTelCollectorHost)
+	port := strings.TrimSpace(o.OTelCollectorPort)
+	if host == "" {
+		host = "localhost"
+	}
+	if port == "" {
+		port = "4319"
+	}
+	return host + ":" + port
+}
+
 func (c *Config) applyDefaults() {
 	if c.Server.ListenAddress == "" {
 		c.Server.ListenAddress = ":8080"
+	}
+	if c.Observability.ServiceName == "" {
+		c.Observability.ServiceName = "zino-ci"
+	}
+	if c.Observability.ServiceVersion == "" {
+		c.Observability.ServiceVersion = "1.0.0"
+	}
+	if c.Observability.Environment == "" {
+		c.Observability.Environment = "prod"
+	}
+	if c.Observability.OTelCollectorHost == "" {
+		c.Observability.OTelCollectorHost = "localhost"
+	}
+	if c.Observability.OTelCollectorPort == "" {
+		c.Observability.OTelCollectorPort = "4319"
+	}
+	if c.Observability.TraceSampleRate == 0 {
+		c.Observability.TraceSampleRate = 1.0
 	}
 
 	for name, checkout := range c.Checkouts {
@@ -163,6 +218,10 @@ func (c *Config) Validate() error {
 
 	if strings.TrimSpace(c.Auth.WebhookTokenEnv) == "" {
 		problems = append(problems, "auth.webhook_token_env is required")
+	}
+
+	if c.Observability.TraceSampleRate < 0 || c.Observability.TraceSampleRate > 1 {
+		problems = append(problems, "obs.trace_sample_rate must be between 0 and 1")
 	}
 
 	if len(c.Hosts) == 0 {

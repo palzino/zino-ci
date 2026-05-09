@@ -6,6 +6,22 @@ auth:
   webhook_token_env: ZINO_DEPLOY_TOKEN
   webhook_token_prefix: Bearer
 
+obs:
+  service_name: zino-ci
+  service_version: 1.0.0
+  environment: prod
+  otel_collector_host: 192.168.0.243
+  otel_collector_port: "4319"
+  trace_sample_rate: 1.0
+
+email:
+  host: smtp.ionos.co.uk
+  port: "587"
+  username: emails@palvir.dev
+  password: "password"
+  from: email@palvir.dev
+  to: emails@palvir.dev
+
 hosts:
   external-docker-host:
     address: 192.168.1.16

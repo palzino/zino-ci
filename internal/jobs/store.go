@@ -39,6 +39,7 @@ type Job struct {
 	After              string    `json:"after,omitempty"`
 	Status             Status    `json:"status"`
 	Message            string    `json:"message,omitempty"`
+	Traceparent        string    `json:"traceparent,omitempty"`
 	ChangedPaths       []string  `json:"changed_paths,omitempty"`
 	Targets            []string  `json:"targets,omitempty"`
 	Checkouts          []string  `json:"checkouts,omitempty"`
