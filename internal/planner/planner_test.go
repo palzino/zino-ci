@@ -103,6 +103,30 @@ func TestPlanGiteaPushAllowsWildcardRefs(t *testing.T) {
 	}
 }
 
+func TestPlanGiteaPushMatchesObsYamlChangesOnMaster(t *testing.T) {
+	cfg, err := config.Load(filepath.Join("..", "..", "config.yml"))
+	if err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+
+	plan, err := PlanGiteaPush(cfg, GiteaPushPayload{
+		Ref: "refs/heads/master",
+		Repository: GiteaRepository{
+			Name: "obs",
+		},
+		Commits: []GiteaCommit{
+			{Modified: []string{"loki/loki-config.yaml"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlanGiteaPush() error = %v", err)
+	}
+
+	if len(plan.Targets) != 1 || plan.Targets[0] != "obs-prometheus" {
+		t.Fatalf("unexpected targets: %#v", plan.Targets)
+	}
+}
+
 func TestPlanGiteaPushRejectsRefOutsideAllowedPatterns(t *testing.T) {
 	cfg, err := config.Load(filepath.Join("..", "..", "config.yml"))
 	if err != nil {

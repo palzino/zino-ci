@@ -85,6 +85,8 @@ repos:
     name: obs
     allowed_refs:
       - main
+      - master
+      - feature-*
 
   blogv2:
     provider: github
