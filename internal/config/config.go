@@ -116,7 +116,7 @@ type RolloutGroup struct {
 func Load(path string) (*Config, error) {
 	payload, err := os.ReadFile(path)
 	if err != nil {
-		if os.IsNotExist(err) && path == "config.yaml" {
+		if os.IsNotExist(err) && path == "config.yml" {
 			payload, err = os.ReadFile("config.yml")
 		}
 	}

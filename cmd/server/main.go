@@ -18,7 +18,7 @@ import (
 )
 
 func main() {
-	configPath := flag.String("config", "config.yaml", "path to the runtime config")
+	configPath := flag.String("config", "config.yml", "path to the runtime config")
 	flag.Parse()
 
 	runtimeCfg, err := config.LoadRuntime(*configPath)
