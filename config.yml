@@ -121,7 +121,7 @@ checkouts:
   zinohub-ubuntu:
     repo: zinohub
     host: ubuntu-qbit
-    cwd: /home/nino/zinohub
+    cwd: /home/nino/ZinoHub
 
   nginx-proxy:
     repo: nginx-config
@@ -214,8 +214,8 @@ targets:
     build_steps:
       - go build -o temp .
     deploy_steps:
-      - mv download-webhook-api download-webhook-api.backup
-      - mv temp download-webhook-api
+      - mv /home/nino/webhook_server/download-webhook-api /home/nino/webhook_server/download-webhook-api.backup
+      - mv temp /home/nino/webhook_server/download-webhook-api
     service_control:
       stop: sudo systemctl stop broker.service
       start: sudo systemctl start broker.service
