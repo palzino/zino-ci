@@ -140,7 +140,7 @@ func Load(path string) (*Config, error) {
 func (c *Config) WebhookToken() (string, error) {
 	value := strings.TrimSpace(os.Getenv(c.Auth.WebhookTokenEnv))
 	if value == "" {
-		return "", fmt.Errorf("environment variable %s is required for webhook auth", c.Auth.WebhookTokenEnv)
+		return "", fmt.Errorf("environment variable %s is required to do webhook auth", c.Auth.WebhookTokenEnv)
 	}
 
 	return value, nil
