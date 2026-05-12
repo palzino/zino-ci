@@ -214,8 +214,8 @@ targets:
     build_steps:
       - go build -o temp .
     deploy_steps:
-      - mv /home/nino/webhook_server/main /home/nino/webhook_server/download-webhook-api.backup
-      - mv temp /home/nino/webhook_server/main
+      - mv download-webhook-api download-webhook-api.backup
+      - mv temp download-webhook-api
     service_control:
       stop: sudo systemctl stop broker.service
       start: sudo systemctl start broker.service
