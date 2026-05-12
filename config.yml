@@ -205,7 +205,7 @@ targets:
     checkout: zinohub-ubuntu
     executor: systemd-build
     service: broker.service
-    workdir: /home/nino/zinohub/stack/downloading/download-webhook-api
+    workdir: /home/nino/ZinoHub/stack/downloading/download-webhook-api
     watch_paths:
       - stack/downloading/download-webhook-api/**
     ignore_paths:
@@ -214,8 +214,8 @@ targets:
     build_steps:
       - go build -o temp .
     deploy_steps:
-      - mv /home/nino/webhook_server/download-webhook-api /home/nino/webhook_server/download-webhook-api.backup
-      - mv temp /home/nino/webhook_server/download-webhook-api
+      - mv /home/nino/webhook_server/main /home/nino/webhook_server/download-webhook-api.backup
+      - mv temp /home/nino/webhook_server/main
     service_control:
       stop: sudo systemctl stop broker.service
       start: sudo systemctl start broker.service
