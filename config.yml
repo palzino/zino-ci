@@ -212,7 +212,7 @@ targets:
       - stack/downloading/download-webhook-api/deployment-procecdure.md
       - stack/downloading/download-webhook-api/deployment-procedure.md
     build_steps:
-      - go build -o temp .
+      - go build -o temp main.go
     deploy_steps:
       - mv /home/nino/webhook_server/main /home/nino/webhook_server/download-webhook-api.backup
       - mv temp /home/nino/webhook_server/main
