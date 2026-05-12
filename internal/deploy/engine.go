@@ -21,6 +21,8 @@ import (
 	"zino-ci/internal/planner"
 )
 
+const maxFailureOutputLength = 4000
+
 type Engine struct {
 	runtime *config.Runtime
 	store   *jobs.Store
@@ -323,10 +325,49 @@ func (e *Engine) runStep(ctx context.Context, jobID, scope, stepName string, hos
 		zap.Duration("duration", finishedAt.Sub(startedAt)),
 	)
 	if err != nil {
-		return output, fmt.Errorf("%s on %s failed: %w", stepName, scope, err)
+		outputSummary := summarizeOutput(output, maxFailureOutputLength)
+		observability.L().Error("deployment_step_failed",
+			zap.String("job_id", jobID),
+			zap.String("scope", scope),
+			zap.String("step", stepName),
+			zap.String("host", host.Address),
+			zap.String("user", host.User),
+			zap.String("workdir", workdir),
+			zap.String("command", command),
+			zap.String("output", outputSummary),
+			zap.Duration("duration", finishedAt.Sub(startedAt)),
+			zap.Error(err),
+		)
+		return output, stepFailureError(stepName, scope, host, workdir, command, outputSummary, err)
 	}
 
 	return output, nil
+}
+
+func stepFailureError(stepName, scope string, host config.Host, workdir, command, output string, err error) error {
+	parts := []string{
+		fmt.Sprintf("%s on %s failed", stepName, scope),
+		fmt.Sprintf("host=%s@%s", host.User, host.Address),
+	}
+	if strings.TrimSpace(workdir) != "" {
+		parts = append(parts, fmt.Sprintf("workdir=%q", workdir))
+	}
+	parts = append(parts, fmt.Sprintf("command=%q", command))
+	if output != "" {
+		parts = append(parts, fmt.Sprintf("output=%q", output))
+	}
+
+	return fmt.Errorf("%s: error=%w", strings.Join(parts, ": "), err)
+}
+
+func summarizeOutput(output string, limit int) string {
+	output = strings.TrimSpace(output)
+	if limit <= 0 || len(output) <= limit {
+		return output
+	}
+
+	omitted := len(output) - limit
+	return fmt.Sprintf("[truncated %d bytes]\n%s", omitted, output[len(output)-limit:])
 }
 
 func targetsForCheckout(cfg *config.Config, allTargets []string, checkoutName string) []string {

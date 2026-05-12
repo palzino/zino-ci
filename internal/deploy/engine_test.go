@@ -149,6 +149,15 @@ func TestEngineMarksJobFailedWhenCommandFails(t *testing.T) {
 	if !strings.Contains(got.Message, "failed") {
 		t.Fatalf("expected failure message, got %q", got.Message)
 	}
+	if !strings.Contains(got.Message, `command="service zinohub stop"`) {
+		t.Fatalf("expected failure message to include command, got %q", got.Message)
+	}
+	if !strings.Contains(got.Message, `output="failed output"`) {
+		t.Fatalf("expected failure message to include output, got %q", got.Message)
+	}
+	if !strings.Contains(got.Message, "error=service failed") {
+		t.Fatalf("expected failure message to include error, got %q", got.Message)
+	}
 }
 
 func TestEngineSkipsGitSyncForCheckoutWithoutSync(t *testing.T) {
