@@ -3,6 +3,8 @@ package deploy
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -45,6 +47,8 @@ func TestEngineRunsOpenRCBuildJobToSuccess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("config.LoadRuntime() error = %v", err)
 	}
+	hooks := newZinoHubHookServer(t, runtimeCfg.Snapshot().Config)
+	defer hooks.Close()
 
 	store, err := jobs.NewStore(filepath.Join(t.TempDir(), "jobs.json"))
 	if err != nil {
@@ -89,6 +93,12 @@ func TestEngineRunsOpenRCBuildJobToSuccess(t *testing.T) {
 	if len(remote.calls) < 5 {
 		t.Fatalf("expected multiple remote calls, got %d", len(remote.calls))
 	}
+	if hooks.disableCount != 1 {
+		t.Fatalf("disable hook calls = %d, want 1", hooks.disableCount)
+	}
+	if hooks.enableCount != 1 {
+		t.Fatalf("enable hook calls = %d, want 1", hooks.enableCount)
+	}
 }
 
 func TestEngineMarksJobFailedWhenCommandFails(t *testing.T) {
@@ -98,6 +108,8 @@ func TestEngineMarksJobFailedWhenCommandFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("config.LoadRuntime() error = %v", err)
 	}
+	hooks := newZinoHubHookServer(t, runtimeCfg.Snapshot().Config)
+	defer hooks.Close()
 
 	store, err := jobs.NewStore(filepath.Join(t.TempDir(), "jobs.json"))
 	if err != nil {
@@ -158,6 +170,12 @@ func TestEngineMarksJobFailedWhenCommandFails(t *testing.T) {
 	if !strings.Contains(got.Message, "error=service failed") {
 		t.Fatalf("expected failure message to include error, got %q", got.Message)
 	}
+	if hooks.disableCount != 1 {
+		t.Fatalf("disable hook calls = %d, want 1", hooks.disableCount)
+	}
+	if hooks.enableCount != 0 {
+		t.Fatalf("enable hook calls = %d, want 0", hooks.enableCount)
+	}
 }
 
 func TestEngineSkipsGitSyncForCheckoutWithoutSync(t *testing.T) {
@@ -215,4 +233,61 @@ func TestEngineSkipsGitSyncForCheckoutWithoutSync(t *testing.T) {
 	if len(remote.calls) != 3 {
 		t.Fatalf("expected 3 docker-compose calls, got %d", len(remote.calls))
 	}
+}
+
+type zinoHubHookServer struct {
+	*httptest.Server
+	disableCount int
+	enableCount  int
+}
+
+func newZinoHubHookServer(t *testing.T, cfg *config.Config) *zinoHubHookServer {
+	t.Helper()
+
+	hooks := &zinoHubHookServer{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/forwarding/disable":
+			if r.Method != http.MethodPost {
+				t.Errorf("disable method = %s, want POST", r.Method)
+			}
+			hooks.disableCount++
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"disabled"}`))
+		case "/forwarding/enable":
+			if r.Method != http.MethodPost {
+				t.Errorf("enable method = %s, want POST", r.Method)
+			}
+			hooks.enableCount++
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"enabled"}`))
+		case "/deployment/status":
+			if r.Method != http.MethodGet {
+				t.Errorf("deployment status method = %s, want GET", r.Method)
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"safe_to_stop":true}`))
+		case "/health":
+			if r.Method != http.MethodGet {
+				t.Errorf("health method = %s, want GET", r.Method)
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	hooks.Server = server
+
+	target := cfg.Targets["zinohub"]
+	target.PreHTTP[0].URL = server.URL + "/forwarding/disable"
+	target.PreWaitHTTP[0].URL = server.URL + "/deployment/status"
+	target.PreWaitHTTP[0].IntervalSeconds = 1
+	target.PostWaitHTTP[0].URL = server.URL + "/health"
+	target.PostWaitHTTP[0].IntervalSeconds = 1
+	target.PostHTTP[0].URL = server.URL + "/forwarding/enable"
+	cfg.Targets["zinohub"] = target
+
+	return hooks
 }

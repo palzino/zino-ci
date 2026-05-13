@@ -128,6 +128,17 @@ The `broker-api` target uses Ubuntu + systemd: build in `stack/downloading/downl
 - `nginx-git` — `config_test_command` then `reload_command` from the checkout `cwd` (after git sync).
 - `git-compose` — after sync, `docker compose -f <compose_file> up -d <allowed_services…>` from checkout `cwd`.
 
+## Target HTTP hooks
+
+Targets can define local HTTP hooks around executor work:
+
+- `pre_http` — one-shot requests before the executor runs.
+- `pre_wait_http` — polling checks before the executor runs.
+- `post_wait_http` — polling checks after the executor succeeds.
+- `post_http` — one-shot requests after post-wait checks succeed.
+
+Wait hooks support `expect_json_bool` for a top-level boolean response field, such as ZinoHub's `safe_to_stop` deployment status.
+
 ## Architecture
 
 ```mermaid
@@ -391,6 +402,8 @@ For Git-backed checkouts, the sync sequence is:
 4. `git rev-parse HEAD`
 
 Then the selected executor runs target-specific commands in `workdir` (or `cwd` for `nginx-git` / `git-compose` steps as implemented).
+
+If a target defines HTTP hooks, `pre_http` and `pre_wait_http` run before executor commands, while `post_wait_http` and `post_http` run only after executor commands succeed.
 
 For checkouts with `sync_mode: none`, the Git sync phase is skipped and the target runs only its configured executor steps.
 

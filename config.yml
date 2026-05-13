@@ -182,6 +182,35 @@ targets:
       - mv main main.backup
       - mv temp main
       - service zinohub start
+    pre_http:
+      - name: disable download forwarding
+        method: POST
+        url: http://192.168.2.10:8081/forwarding/disable
+        expected_status: 200
+        timeout_seconds: 10
+    pre_wait_http:
+      - name: wait for zinohub deployment status
+        method: GET
+        url: http://192.168.0.33:7042/deployment/status
+        expected_status: 200
+        expect_json_bool: safe_to_stop
+        timeout_seconds: 1800
+        interval_seconds: 15
+        request_timeout_seconds: 10
+    post_wait_http:
+      - name: wait for zinohub health
+        method: GET
+        url: http://192.168.0.33:7042/health
+        expected_status: 200
+        timeout_seconds: 300
+        interval_seconds: 5
+        request_timeout_seconds: 10
+    post_http:
+      - name: enable download forwarding
+        method: POST
+        url: http://192.168.2.10:8081/forwarding/enable
+        expected_status: 200
+        timeout_seconds: 10
 
   x-downloader-api:
     checkout: zinohub-alpine

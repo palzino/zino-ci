@@ -94,6 +94,10 @@ type Target struct {
 	ReloadCommand     string         `yaml:"reload_command"`
 	ComposeFile       string         `yaml:"compose_file"`
 	AllowedServices   []string       `yaml:"allowed_services"`
+	PreHTTP           []HTTPAction   `yaml:"pre_http"`
+	PreWaitHTTP       []HTTPWait     `yaml:"pre_wait_http"`
+	PostWaitHTTP      []HTTPWait     `yaml:"post_wait_http"`
+	PostHTTP          []HTTPAction   `yaml:"post_http"`
 }
 
 type ServiceControl struct {
@@ -105,6 +109,25 @@ type FileSync struct {
 	Source      string `yaml:"source"`
 	Destination string `yaml:"destination"`
 	Mode        string `yaml:"mode"`
+}
+
+type HTTPAction struct {
+	Name           string `yaml:"name"`
+	Method         string `yaml:"method"`
+	URL            string `yaml:"url"`
+	ExpectedStatus int    `yaml:"expected_status"`
+	TimeoutSeconds int    `yaml:"timeout_seconds"`
+}
+
+type HTTPWait struct {
+	Name              string `yaml:"name"`
+	Method            string `yaml:"method"`
+	URL               string `yaml:"url"`
+	ExpectedStatus    int    `yaml:"expected_status"`
+	ExpectJSONBool    string `yaml:"expect_json_bool"`
+	TimeoutSeconds    int    `yaml:"timeout_seconds"`
+	IntervalSeconds   int    `yaml:"interval_seconds"`
+	RequestTimeoutSec int    `yaml:"request_timeout_seconds"`
 }
 
 type RolloutGroup struct {
@@ -287,6 +310,10 @@ func (c *Config) Validate() error {
 		if len(target.WatchPaths) == 0 {
 			problems = append(problems, fmt.Sprintf("targets.%s.watch_paths must not be empty", name))
 		}
+		problems = append(problems, validateHTTPActions(name, "pre_http", target.PreHTTP)...)
+		problems = append(problems, validateHTTPActions(name, "post_http", target.PostHTTP)...)
+		problems = append(problems, validateHTTPWaits(name, "pre_wait_http", target.PreWaitHTTP)...)
+		problems = append(problems, validateHTTPWaits(name, "post_wait_http", target.PostWaitHTTP)...)
 
 		switch target.Executor {
 		case "docker-compose":
@@ -379,5 +406,51 @@ func validateBuildTarget(name string, target Target, executor string) []string {
 		problems = append(problems, fmt.Sprintf("targets.%s.deploy_steps must not be empty for %s", name, executor))
 	}
 
+	return problems
+}
+
+func validateHTTPActions(targetName, field string, actions []HTTPAction) []string {
+	var problems []string
+	for i, action := range actions {
+		prefix := fmt.Sprintf("targets.%s.%s[%d]", targetName, field, i)
+		if strings.TrimSpace(action.URL) == "" {
+			problems = append(problems, prefix+".url is required")
+		}
+		if method := strings.ToUpper(strings.TrimSpace(action.Method)); method != "" && method != "GET" && method != "POST" {
+			problems = append(problems, fmt.Sprintf("%s.method %q is not supported", prefix, action.Method))
+		}
+		if action.ExpectedStatus < 0 {
+			problems = append(problems, prefix+".expected_status must be positive")
+		}
+		if action.TimeoutSeconds < 0 {
+			problems = append(problems, prefix+".timeout_seconds must be positive")
+		}
+	}
+	return problems
+}
+
+func validateHTTPWaits(targetName, field string, waits []HTTPWait) []string {
+	var problems []string
+	for i, wait := range waits {
+		prefix := fmt.Sprintf("targets.%s.%s[%d]", targetName, field, i)
+		if strings.TrimSpace(wait.URL) == "" {
+			problems = append(problems, prefix+".url is required")
+		}
+		if method := strings.ToUpper(strings.TrimSpace(wait.Method)); method != "" && method != "GET" && method != "POST" {
+			problems = append(problems, fmt.Sprintf("%s.method %q is not supported", prefix, wait.Method))
+		}
+		if wait.ExpectedStatus < 0 {
+			problems = append(problems, prefix+".expected_status must be positive")
+		}
+		if wait.TimeoutSeconds < 0 {
+			problems = append(problems, prefix+".timeout_seconds must be positive")
+		}
+		if wait.IntervalSeconds < 0 {
+			problems = append(problems, prefix+".interval_seconds must be positive")
+		}
+		if wait.RequestTimeoutSec < 0 {
+			problems = append(problems, prefix+".request_timeout_seconds must be positive")
+		}
+	}
 	return problems
 }

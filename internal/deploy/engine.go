@@ -2,7 +2,10 @@ package deploy
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"sort"
 	"strings"
 	"sync"
@@ -27,6 +30,7 @@ type Engine struct {
 	runtime *config.Runtime
 	store   *jobs.Store
 	remote  RemoteRunner
+	http    *http.Client
 	locks   *keyedLocks
 	timeout time.Duration
 }
@@ -44,6 +48,7 @@ func NewEngine(runtime *config.Runtime, store *jobs.Store, remote RemoteRunner) 
 		runtime: runtime,
 		store:   store,
 		remote:  remote,
+		http:    &http.Client{Timeout: 10 * time.Second},
 		locks:   newKeyedLocks(),
 		timeout: 30 * time.Minute,
 	}
@@ -95,6 +100,7 @@ func (e *Engine) runWithParent(parent context.Context, jobID string, plan planne
 	}
 	observability.RecordJobStarted(ctx, plan.RepoName, plan.Ref, plan.Targets)
 	observability.L().Info("deployment_job_started",
+		zap.Any("context", ctx),
 		zap.String("job_id", jobID),
 		zap.String("repo", plan.RepoName),
 		zap.String("ref", plan.Ref),
@@ -112,6 +118,7 @@ func (e *Engine) runWithParent(parent context.Context, jobID string, plan planne
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		observability.L().Error("deployment_job_failed",
+			zap.Any("context", ctx),
 			zap.String("job_id", jobID),
 			zap.String("repo", plan.RepoName),
 			zap.String("ref", plan.Ref),
@@ -122,6 +129,7 @@ func (e *Engine) runWithParent(parent context.Context, jobID string, plan planne
 		defer cancelEmail()
 		if emailErr := notify.SendDeploymentFailure(emailCtx, cfg.Email, jobID, plan.RepoName, plan.Ref, err.Error(), plan.Targets); emailErr != nil {
 			observability.L().Error("deployment_failure_email_failed",
+				zap.Any("context", ctx),
 				zap.String("job_id", jobID),
 				zap.Error(emailErr),
 			)
@@ -137,6 +145,7 @@ func (e *Engine) runWithParent(parent context.Context, jobID string, plan planne
 	})
 	observability.RecordJobCompleted(ctx, plan.RepoName, plan.Ref, string(jobs.StatusSucceeded), plan.Targets, startedAt)
 	observability.L().Info("deployment_job_succeeded",
+		zap.Any("context", ctx),
 		zap.String("job_id", jobID),
 		zap.String("repo", plan.RepoName),
 		zap.String("ref", plan.Ref),
@@ -197,6 +206,13 @@ func (e *Engine) executeTarget(ctx context.Context, jobID, targetName string, cf
 	target := cfg.Targets[targetName]
 	checkout := cfg.Checkouts[target.Checkout]
 	host := cfg.Hosts[checkout.Host]
+
+	if err := e.runHTTPActions(ctx, jobID, targetName, "pre-http", target.PreHTTP); err != nil {
+		return err
+	}
+	if err := e.waitHTTP(ctx, jobID, targetName, "pre-wait-http", target.PreWaitHTTP); err != nil {
+		return err
+	}
 
 	switch target.Executor {
 	case "docker-compose":
@@ -263,7 +279,299 @@ func (e *Engine) executeTarget(ctx context.Context, jobID, targetName string, cf
 		return fmt.Errorf("target %s: executor %s is not implemented", targetName, target.Executor)
 	}
 
+	if err := e.waitHTTP(ctx, jobID, targetName, "post-wait-http", target.PostWaitHTTP); err != nil {
+		return err
+	}
+	if err := e.runHTTPActions(ctx, jobID, targetName, "post-http", target.PostHTTP); err != nil {
+		return err
+	}
+
 	return nil
+}
+
+func (e *Engine) runHTTPActions(ctx context.Context, jobID, targetName, phase string, actions []config.HTTPAction) error {
+	for _, action := range actions {
+		stepName := strings.TrimSpace(action.Name)
+		if stepName == "" {
+			stepName = phase
+		}
+		if _, err := e.runHTTPAction(ctx, jobID, targetName, stepName, action); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *Engine) runHTTPAction(ctx context.Context, jobID, targetName, stepName string, action config.HTTPAction) (string, error) {
+	ctx, span := otel.Tracer("zino-ci/deploy").Start(ctx, "deploy.http_action")
+	defer span.End()
+
+	method := strings.ToUpper(strings.TrimSpace(action.Method))
+	if method == "" {
+		method = http.MethodGet
+	}
+	expectedStatus := action.ExpectedStatus
+	if expectedStatus == 0 {
+		expectedStatus = http.StatusOK
+	}
+	timeout := secondsOrDefault(action.TimeoutSeconds, 10)
+
+	command := fmt.Sprintf("%s %s", method, action.URL)
+	span.SetAttributes(
+		attribute.String("job.id", jobID),
+		attribute.String("step.scope", targetName),
+		attribute.String("step.name", stepName),
+		attribute.String("http.method", method),
+		attribute.String("url.full", action.URL),
+		attribute.Int("http.response.expected_status_code", expectedStatus),
+	)
+
+	startedAt := time.Now().UTC()
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, method, action.URL, nil)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		finishedAt := time.Now().UTC()
+		output := err.Error()
+		if updateErr := e.recordLocalStep(ctx, jobID, targetName, stepName, command, jobs.StepFailed, output, startedAt, finishedAt); updateErr != nil {
+			return output, updateErr
+		}
+		return output, fmt.Errorf("%s on %s failed: command=%q: error=%w", stepName, targetName, command, err)
+	}
+	otel.GetTextMapPropagator().Inject(reqCtx, propagation.HeaderCarrier(req.Header))
+
+	client := e.http
+	if client == nil {
+		client = &http.Client{}
+	}
+	resp, err := client.Do(req)
+	finishedAt := time.Now().UTC()
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		output := err.Error()
+		if updateErr := e.recordLocalStep(ctx, jobID, targetName, stepName, command, jobs.StepFailed, output, startedAt, finishedAt); updateErr != nil {
+			return output, updateErr
+		}
+		return output, fmt.Errorf("%s on %s failed: command=%q: error=%w", stepName, targetName, command, err)
+	}
+	defer resp.Body.Close()
+
+	body := readLimitedBody(resp.Body)
+	span.SetAttributes(attribute.Int("http.response.status_code", resp.StatusCode))
+	output := strings.TrimSpace(fmt.Sprintf("status=%d\n%s", resp.StatusCode, body))
+	status := jobs.StepSucceeded
+	if resp.StatusCode != expectedStatus {
+		status = jobs.StepFailed
+	}
+	if updateErr := e.recordLocalStep(ctx, jobID, targetName, stepName, command, status, output, startedAt, finishedAt); updateErr != nil {
+		return output, updateErr
+	}
+	if status == jobs.StepFailed {
+		err := fmt.Errorf("expected_status=%d actual_status=%d", expectedStatus, resp.StatusCode)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		return output, fmt.Errorf("%s on %s failed: command=%q: expected_status=%d actual_status=%d output=%q", stepName, targetName, command, expectedStatus, resp.StatusCode, summarizeOutput(output, maxFailureOutputLength))
+	}
+	span.SetStatus(codes.Ok, "")
+	return output, nil
+}
+
+func (e *Engine) waitHTTP(ctx context.Context, jobID, targetName, phase string, waits []config.HTTPWait) error {
+	for _, wait := range waits {
+		stepName := strings.TrimSpace(wait.Name)
+		if stepName == "" {
+			stepName = phase
+		}
+		if _, err := e.waitHTTPCheck(ctx, jobID, targetName, stepName, wait); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *Engine) waitHTTPCheck(ctx context.Context, jobID, targetName, stepName string, wait config.HTTPWait) (string, error) {
+	ctx, span := otel.Tracer("zino-ci/deploy").Start(ctx, "deploy.http_wait")
+	defer span.End()
+
+	method := strings.ToUpper(strings.TrimSpace(wait.Method))
+	if method == "" {
+		method = http.MethodGet
+	}
+	expectedStatus := wait.ExpectedStatus
+	if expectedStatus == 0 {
+		expectedStatus = http.StatusOK
+	}
+	timeout := secondsOrDefault(wait.TimeoutSeconds, 600)
+	interval := secondsOrDefault(wait.IntervalSeconds, 5)
+	requestTimeout := secondsOrDefault(wait.RequestTimeoutSec, 10)
+
+	command := fmt.Sprintf("wait %s %s", method, wait.URL)
+	span.SetAttributes(
+		attribute.String("job.id", jobID),
+		attribute.String("step.scope", targetName),
+		attribute.String("step.name", stepName),
+		attribute.String("http.method", method),
+		attribute.String("url.full", wait.URL),
+		attribute.Int("http.response.expected_status_code", expectedStatus),
+		attribute.String("wait.expect_json_bool", wait.ExpectJSONBool),
+	)
+
+	startedAt := time.Now().UTC()
+	deadline := time.Now().Add(timeout)
+	attempts := 0
+	var lastOutput string
+
+	for {
+		attempts++
+		output, ok := e.checkHTTPWaitOnce(ctx, method, wait.URL, expectedStatus, wait.ExpectJSONBool, requestTimeout)
+		lastOutput = output
+		if ok {
+			finishedAt := time.Now().UTC()
+			output = fmt.Sprintf("attempts=%d\n%s", attempts, output)
+			if updateErr := e.recordLocalStep(ctx, jobID, targetName, stepName, command, jobs.StepSucceeded, output, startedAt, finishedAt); updateErr != nil {
+				return output, updateErr
+			}
+			span.SetAttributes(attribute.Int("wait.attempts", attempts))
+			span.SetStatus(codes.Ok, "")
+			return output, nil
+		}
+
+		if time.Now().Add(interval).After(deadline) {
+			break
+		}
+
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			finishedAt := time.Now().UTC()
+			output := fmt.Sprintf("attempts=%d\n%s\ncontext error: %v", attempts, lastOutput, ctx.Err())
+			if updateErr := e.recordLocalStep(ctx, jobID, targetName, stepName, command, jobs.StepFailed, output, startedAt, finishedAt); updateErr != nil {
+				return output, updateErr
+			}
+			span.SetAttributes(attribute.Int("wait.attempts", attempts))
+			span.RecordError(ctx.Err())
+			span.SetStatus(codes.Error, ctx.Err().Error())
+			return output, fmt.Errorf("%s on %s failed: command=%q: error=%w", stepName, targetName, command, ctx.Err())
+		case <-timer.C:
+		}
+	}
+
+	finishedAt := time.Now().UTC()
+	output := fmt.Sprintf("attempts=%d\n%s", attempts, lastOutput)
+	if updateErr := e.recordLocalStep(ctx, jobID, targetName, stepName, command, jobs.StepFailed, output, startedAt, finishedAt); updateErr != nil {
+		return output, updateErr
+	}
+	err := fmt.Errorf("timed out after %s", timeout)
+	span.SetAttributes(attribute.Int("wait.attempts", attempts))
+	span.RecordError(err)
+	span.SetStatus(codes.Error, err.Error())
+	return output, fmt.Errorf("%s on %s timed out after %s: command=%q output=%q", stepName, targetName, timeout, command, summarizeOutput(output, maxFailureOutputLength))
+}
+
+func (e *Engine) checkHTTPWaitOnce(ctx context.Context, method, url string, expectedStatus int, expectJSONBool string, requestTimeout time.Duration) (string, bool) {
+	reqCtx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, method, url, nil)
+	if err != nil {
+		return "request error: " + err.Error(), false
+	}
+	otel.GetTextMapPropagator().Inject(reqCtx, propagation.HeaderCarrier(req.Header))
+	client := e.http
+	if client == nil {
+		client = &http.Client{}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "request error: " + err.Error(), false
+	}
+	defer resp.Body.Close()
+
+	body := readLimitedBody(resp.Body)
+	output := strings.TrimSpace(fmt.Sprintf("status=%d\n%s", resp.StatusCode, body))
+	if resp.StatusCode != expectedStatus {
+		return output, false
+	}
+	if strings.TrimSpace(expectJSONBool) == "" {
+		return output, true
+	}
+
+	var payload map[string]interface{}
+	if err := json.Unmarshal([]byte(body), &payload); err != nil {
+		return output + "\njson error: " + err.Error(), false
+	}
+	value, ok := payload[expectJSONBool].(bool)
+	if !ok || !value {
+		return output, false
+	}
+	return output, true
+}
+
+func (e *Engine) recordLocalStep(ctx context.Context, jobID, scope, stepName, command string, status jobs.StepStatus, output string, startedAt, finishedAt time.Time) error {
+	step := jobs.Step{
+		Name:       stepName,
+		Scope:      scope,
+		Command:    command,
+		Status:     status,
+		Output:     strings.TrimSpace(output),
+		StartedAt:  startedAt,
+		FinishedAt: finishedAt,
+	}
+	_, updateErr := e.store.Update(jobID, func(job *jobs.Job) error {
+		job.Steps = append(job.Steps, step)
+		if status == jobs.StepFailed {
+			job.Message = fmt.Sprintf("%s failed", stepName)
+		} else {
+			job.Message = fmt.Sprintf("%s completed", stepName)
+		}
+		return nil
+	})
+	if updateErr != nil {
+		return updateErr
+	}
+	observability.RecordStepCompleted(ctx, scope, stepName, string(status), startedAt, finishedAt)
+	duration := finishedAt.Sub(startedAt)
+	if status == jobs.StepFailed {
+		observability.L().Error("deployment_step_failed",
+			zap.Any("context", ctx),
+			zap.String("job_id", jobID),
+			zap.String("scope", scope),
+			zap.String("step", stepName),
+			zap.String("command", command),
+			zap.String("output", summarizeOutput(output, maxFailureOutputLength)),
+			zap.Duration("duration", duration),
+		)
+	} else {
+		observability.L().Info("deployment_step_completed",
+			zap.Any("context", ctx),
+			zap.String("job_id", jobID),
+			zap.String("scope", scope),
+			zap.String("step", stepName),
+			zap.String("status", string(status)),
+			zap.Duration("duration", duration),
+		)
+	}
+	return nil
+}
+
+func readLimitedBody(body io.Reader) string {
+	payload, err := io.ReadAll(io.LimitReader(body, 8192))
+	if err != nil {
+		return "read body error: " + err.Error()
+	}
+	return string(payload)
+}
+
+func secondsOrDefault(value int, fallback int) time.Duration {
+	if value <= 0 {
+		value = fallback
+	}
+	return time.Duration(value) * time.Second
 }
 
 func (e *Engine) runStep(ctx context.Context, jobID, scope, stepName string, host config.Host, workdir, command string) (string, error) {
@@ -318,6 +626,7 @@ func (e *Engine) runStep(ctx context.Context, jobID, scope, stepName string, hos
 	}
 	observability.RecordStepCompleted(ctx, scope, stepName, string(step.Status), startedAt, finishedAt)
 	observability.L().Info("deployment_step_completed",
+		zap.Any("context", ctx),
 		zap.String("job_id", jobID),
 		zap.String("scope", scope),
 		zap.String("step", stepName),
@@ -327,6 +636,7 @@ func (e *Engine) runStep(ctx context.Context, jobID, scope, stepName string, hos
 	if err != nil {
 		outputSummary := summarizeOutput(output, maxFailureOutputLength)
 		observability.L().Error("deployment_step_failed",
+			zap.Any("context", ctx),
 			zap.String("job_id", jobID),
 			zap.String("scope", scope),
 			zap.String("step", stepName),
