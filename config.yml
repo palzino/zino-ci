@@ -243,8 +243,8 @@ targets:
     build_steps:
       - go build -o temp .
     deploy_steps:
-      - mv download-webhook-api download-webhook-api.backup
-      - mv temp download-webhook-api
+      - mv /home/nino/downloading/download-webhook-api download-webhook-api.backup
+      - mv temp /home/nino/downloading/download-webhook-api
     service_control:
       stop: sudo systemctl stop broker.service
       start: sudo systemctl start broker.service
@@ -260,7 +260,7 @@ targets:
       - stack/downloading/on-complete-script/deployment-procedure.md
     files:
       - source: completed_download_script.py
-        destination: /home/nino/msg2.py
+        destination: /home/nino/downloading/completed_download_script.py
         mode: a+x
 
   nginx-reload:
