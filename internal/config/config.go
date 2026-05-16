@@ -16,6 +16,7 @@ var supportedExecutors = map[string]struct{}{
 	"git-compose":    {},
 	"nginx-git":      {},
 	"file-sync":      {},
+	"build-sync":     {},
 }
 
 type Config struct {
@@ -350,6 +351,24 @@ func (c *Config) Validate() error {
 		case "file-sync":
 			if len(target.Files) == 0 {
 				problems = append(problems, fmt.Sprintf("targets.%s.files must not be empty for file-sync", name))
+			}
+			for i, file := range target.Files {
+				if strings.TrimSpace(file.Source) == "" {
+					problems = append(problems, fmt.Sprintf("targets.%s.files[%d].source is required", name, i))
+				}
+				if strings.TrimSpace(file.Destination) == "" {
+					problems = append(problems, fmt.Sprintf("targets.%s.files[%d].destination is required", name, i))
+				}
+			}
+		case "build-sync":
+			if strings.TrimSpace(target.Workdir) == "" {
+				problems = append(problems, fmt.Sprintf("targets.%s.workdir is required for build-sync", name))
+			}
+			if len(target.BuildSteps) == 0 {
+				problems = append(problems, fmt.Sprintf("targets.%s.build_steps must not be empty for build-sync", name))
+			}
+			if len(target.Files) == 0 {
+				problems = append(problems, fmt.Sprintf("targets.%s.files must not be empty for build-sync", name))
 			}
 			for i, file := range target.Files {
 				if strings.TrimSpace(file.Source) == "" {

@@ -125,6 +125,7 @@ The `broker-api` target uses Ubuntu + systemd: build in `stack/downloading/downl
 - `openrc-build` — `build_steps` then `deploy_steps` (typically includes OpenRC `service` commands).
 - `systemd-build` — `build_steps`, then `service_control.stop`, `deploy_steps`, then `service_control.start`.
 - `file-sync` — `cp` (and optional `chmod`) for small artifact-style deploys.
+- `build-sync` — `build_steps`, then `cp`/optional `chmod` for built artifacts that are not services.
 - `nginx-git` — `config_test_command` then `reload_command` from the checkout `cwd` (after git sync).
 - `git-compose` — after sync, `docker compose -f <compose_file> up -d <allowed_services…>` from checkout `cwd`.
 
@@ -170,7 +171,7 @@ The sample `config.yml` models:
 - Docker Compose deployments on a dedicated host
 - Alpine/OpenRC build-and-restart for ZinoHub components
 - Ubuntu/systemd build-and-restart (`broker-api`)
-- `file-sync` for a script artifact
+- `build-sync` for the qBittorrent completion hook CLI
 - Nginx config test + reload
 - Selective Compose reconciliation for `obs` via `git-compose` and narrow `watch_paths`
 

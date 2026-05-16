@@ -16,7 +16,7 @@ func TestLoadCurrentConfig(t *testing.T) {
 		t.Fatalf("unexpected webhook header %q", got)
 	}
 
-	if got := cfg.Targets["completed-download-script"].Executor; got != "file-sync" {
+	if got := cfg.Targets["completed-download-script"].Executor; got != "build-sync" {
 		t.Fatalf("unexpected completed-download-script executor %q", got)
 	}
 

@@ -112,6 +112,7 @@ Current executor types implemented:
 - `openrc-build`
 - `systemd-build`
 - `file-sync`
+- `build-sync`
 - `nginx-git`
 - `git-compose`
 
@@ -128,6 +129,9 @@ Executor behavior summary:
 
 - `file-sync`
   Copies configured files with `cp` and optionally applies `chmod`.
+
+- `build-sync`
+  Runs `build_steps`, then copies configured files with `cp` and optionally applies `chmod`.
 
 - `nginx-git`
   Runs `config_test_command` and then `reload_command`.
@@ -373,7 +377,7 @@ These are important for any future agent picking this up.
 - no manual deploy endpoints for now
 - hot reload should never replace the live config with an invalid config
 - JSON job store is acceptable for current usage
-- `completed-download-script` is a file-sync artifact, not a service restart
+- `completed-download-script` is a built CLI artifact, not a service restart
 - Ubuntu service control should run as `nino` with `sudo systemctl`
 - `ZinoHub` doc-only deployment procedure edits must not trigger deploys
 - branch allowlists support wildcard patterns like `feature-*`

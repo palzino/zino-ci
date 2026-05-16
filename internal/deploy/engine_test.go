@@ -235,6 +235,74 @@ func TestEngineSkipsGitSyncForCheckoutWithoutSync(t *testing.T) {
 	}
 }
 
+func TestEngineRunsBuildSyncWithoutServiceControl(t *testing.T) {
+	t.Setenv("ZINO_DEPLOY_TOKEN", "test-token")
+
+	runtimeCfg, err := config.LoadRuntime(filepath.Join("..", "..", "config.yml"))
+	if err != nil {
+		t.Fatalf("config.LoadRuntime() error = %v", err)
+	}
+
+	store, err := jobs.NewStore(filepath.Join(t.TempDir(), "jobs.json"))
+	if err != nil {
+		t.Fatalf("jobs.NewStore() error = %v", err)
+	}
+
+	job, err := store.Create(jobs.Job{
+		Trigger:   "gitea-push",
+		Repo:      "ZinoHub",
+		Ref:       "main",
+		Status:    jobs.StatusPlanned,
+		Targets:   []string{"completed-download-script"},
+		Checkouts: []string{"zinohub-ubuntu"},
+	})
+	if err != nil {
+		t.Fatalf("store.Create() error = %v", err)
+	}
+
+	remote := &fakeRemote{fail: map[string]error{}}
+	engine := NewEngine(runtimeCfg, store, remote)
+	engine.timeout = 2 * time.Second
+
+	engine.run(job.ID, planner.Plan{
+		RepoKey:      "zinohub",
+		RepoName:     "ZinoHub",
+		Ref:          "main",
+		Targets:      []string{"completed-download-script"},
+		Checkouts:    []string{"zinohub-ubuntu"},
+		ChangedPaths: []string{"stack/downloading/on-complete-script/main.go"},
+	}, runtimeCfg.Snapshot().Config)
+
+	got, ok := store.Get(job.ID)
+	if !ok {
+		t.Fatalf("job %q missing after run", job.ID)
+	}
+	if got.Status != jobs.StatusSucceeded {
+		t.Fatalf("unexpected status %q", got.Status)
+	}
+
+	commands := make([]string, 0, len(remote.calls))
+	for _, call := range remote.calls {
+		commands = append(commands, call.command)
+		if strings.Contains(call.command, "systemctl") || strings.HasPrefix(call.command, "service ") {
+			t.Fatalf("build-sync should not run service control command: %#v", call)
+		}
+	}
+
+	wantCommands := []string{
+		"git fetch --all --prune",
+		"git checkout 'main'",
+		"git reset --hard origin/'main'",
+		"git rev-parse HEAD",
+		"go build -o download-complete-hook .",
+		"cp 'download-complete-hook' '/home/nino/download-complete-hook'",
+		"chmod 'a+x' '/home/nino/download-complete-hook'",
+	}
+	if strings.Join(commands, "\n") != strings.Join(wantCommands, "\n") {
+		t.Fatalf("unexpected commands:\n%s", strings.Join(commands, "\n"))
+	}
+}
+
 type zinoHubHookServer struct {
 	*httptest.Server
 	disableCount int

@@ -252,16 +252,18 @@ targets:
 
   completed-download-script:
     checkout: zinohub-ubuntu
-    executor: file-sync
-    workdir: /home/nino/zinohub/stack/downloading/on-complete-script
+    executor: build-sync
+    workdir: /home/nino/ZinoHub/stack/downloading/on-complete-script
     watch_paths:
       - stack/downloading/on-complete-script/**
     ignore_paths:
       - stack/downloading/on-complete-script/deployment-procecdure.md
       - stack/downloading/on-complete-script/deployment-procedure.md
+    build_steps:
+      - go build -o download-complete-hook .
     files:
-      - source: completed_download_script.py
-        destination: /home/nino/downloading/completed_download_script.py
+      - source: download-complete-hook
+        destination: /home/nino/download-complete-hook
         mode: a+x
 
   nginx-reload:

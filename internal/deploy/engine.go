@@ -250,17 +250,17 @@ func (e *Engine) executeTarget(ctx context.Context, jobID, targetName string, cf
 			return err
 		}
 	case "file-sync":
-		for _, file := range target.Files {
-			copyCommand := fmt.Sprintf("cp %s %s", shellQuote(file.Source), shellQuote(file.Destination))
-			if _, err := e.runStep(ctx, jobID, targetName, "copy file", host, target.Workdir, copyCommand); err != nil {
+		if err := e.runFileSync(ctx, jobID, targetName, host, target.Workdir, target.Files); err != nil {
+			return err
+		}
+	case "build-sync":
+		for _, command := range target.BuildSteps {
+			if _, err := e.runStep(ctx, jobID, targetName, "build", host, target.Workdir, command); err != nil {
 				return err
 			}
-			if strings.TrimSpace(file.Mode) != "" {
-				chmodCommand := fmt.Sprintf("chmod %s %s", shellQuote(file.Mode), shellQuote(file.Destination))
-				if _, err := e.runStep(ctx, jobID, targetName, "chmod file", host, target.Workdir, chmodCommand); err != nil {
-					return err
-				}
-			}
+		}
+		if err := e.runFileSync(ctx, jobID, targetName, host, target.Workdir, target.Files); err != nil {
+			return err
 		}
 	case "nginx-git":
 		if _, err := e.runStep(ctx, jobID, targetName, "nginx test", host, checkout.Cwd, target.ConfigTestCommand); err != nil {
@@ -286,6 +286,22 @@ func (e *Engine) executeTarget(ctx context.Context, jobID, targetName string, cf
 		return err
 	}
 
+	return nil
+}
+
+func (e *Engine) runFileSync(ctx context.Context, jobID, targetName string, host config.Host, workdir string, files []config.FileSync) error {
+	for _, file := range files {
+		copyCommand := fmt.Sprintf("cp %s %s", shellQuote(file.Source), shellQuote(file.Destination))
+		if _, err := e.runStep(ctx, jobID, targetName, "copy file", host, workdir, copyCommand); err != nil {
+			return err
+		}
+		if strings.TrimSpace(file.Mode) != "" {
+			chmodCommand := fmt.Sprintf("chmod %s %s", shellQuote(file.Mode), shellQuote(file.Destination))
+			if _, err := e.runStep(ctx, jobID, targetName, "chmod file", host, workdir, chmodCommand); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
