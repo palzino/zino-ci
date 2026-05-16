@@ -240,6 +240,7 @@ targets:
     ignore_paths:
       - stack/downloading/download-webhook-api/deployment-procecdure.md
       - stack/downloading/download-webhook-api/deployment-procedure.md
+      - stack/downloading/download-webhook-api/webhook-api.service.example
     build_steps:
       - go build -o temp .
     deploy_steps:
