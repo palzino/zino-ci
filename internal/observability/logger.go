@@ -4,23 +4,80 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"log/slog"
 	"os"
 	"time"
 
-	"go.opentelemetry.io/contrib/bridges/otelzap"
+	"go.opentelemetry.io/contrib/bridges/otelslog"
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
-	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
 )
 
-var (
-	logger         *zap.Logger
-	loggerProvider *sdklog.LoggerProvider
-	undoStdLog     func()
-)
+var loggerProvider *sdklog.LoggerProvider
 
-func InitLogger(serviceName, serviceVersion, environment, collectorEndpoint string) (*zap.Logger, error) {
+type teeHandler struct {
+	handlers []slog.Handler
+}
+
+func (t *teeHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	for _, h := range t.handlers {
+		if h.Enabled(ctx, level) {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *teeHandler) Handle(ctx context.Context, r slog.Record) error {
+	for _, h := range t.handlers {
+		if h.Enabled(ctx, r.Level) {
+			if err := h.Handle(ctx, r.Clone()); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (t *teeHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	next := make([]slog.Handler, len(t.handlers))
+	for i, h := range t.handlers {
+		next[i] = h.WithAttrs(attrs)
+	}
+	return &teeHandler{handlers: next}
+}
+
+func (t *teeHandler) WithGroup(name string) slog.Handler {
+	next := make([]slog.Handler, len(t.handlers))
+	for i, h := range t.handlers {
+		next[i] = h.WithGroup(name)
+	}
+	return &teeHandler{handlers: next}
+}
+
+type minLevelHandler struct {
+	handler  slog.Handler
+	minLevel slog.Level
+}
+
+func (h *minLevelHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	return level >= h.minLevel && h.handler.Enabled(ctx, level)
+}
+
+func (h *minLevelHandler) Handle(ctx context.Context, r slog.Record) error {
+	return h.handler.Handle(ctx, r)
+}
+
+func (h *minLevelHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return &minLevelHandler{handler: h.handler.WithAttrs(attrs), minLevel: h.minLevel}
+}
+
+func (h *minLevelHandler) WithGroup(name string) slog.Handler {
+	return &minLevelHandler{handler: h.handler.WithGroup(name), minLevel: h.minLevel}
+}
+
+// InitLogger initializes a slog logger that exports to OpenTelemetry and stderr.
+func InitLogger(serviceName, serviceVersion, environment, collectorEndpoint string) (*slog.Logger, error) {
 	ctx := context.Background()
 
 	res, err := newResource(ctx, serviceName, serviceVersion, environment)
@@ -28,6 +85,7 @@ func InitLogger(serviceName, serviceVersion, environment, collectorEndpoint stri
 		return nil, fmt.Errorf("create resource: %w", err)
 	}
 
+	collectorEndpoint = resolveCollectorEndpoint(collectorEndpoint)
 	logExporter, err := otlploghttp.New(ctx,
 		otlploghttp.WithEndpoint(collectorEndpoint),
 		otlploghttp.WithInsecure(),
@@ -45,45 +103,30 @@ func InitLogger(serviceName, serviceVersion, environment, collectorEndpoint stri
 		)),
 	)
 
-	encoderConfig := zap.NewProductionEncoderConfig()
-	encoderConfig.EncodeTime = zapcore.ISO8601TimeEncoder
-	encoderConfig.TimeKey = "timestamp"
-	encoderConfig.MessageKey = "message"
-	encoderConfig.LevelKey = "level"
+	otelHandler := &minLevelHandler{
+		handler: otelslog.NewHandler(serviceName,
+			otelslog.WithLoggerProvider(loggerProvider),
+			otelslog.WithSource(true),
+		),
+		minLevel: slog.LevelDebug,
+	}
+	textHandler := slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
+		Level:     slog.LevelInfo,
+		AddSource: true,
+	})
 
-	consoleCore := zapcore.NewCore(
-		zapcore.NewJSONEncoder(encoderConfig),
-		zapcore.Lock(os.Stderr),
-		zapcore.InfoLevel,
+	logger := slog.New(&teeHandler{handlers: []slog.Handler{otelHandler, textHandler}})
+	logger = logger.With(
+		"service", serviceName,
+		"version", serviceVersion,
+		"environment", environment,
 	)
-	otelCore := otelzap.NewCore(serviceName, otelzap.WithLoggerProvider(loggerProvider))
 
-	logger = zap.New(zapcore.NewTee(consoleCore, otelCore), zap.AddCaller(), zap.AddStacktrace(zapcore.ErrorLevel)).
-		With(
-			zap.String("service", serviceName),
-			zap.String("version", serviceVersion),
-			zap.String("environment", environment),
-		)
-
-	undoStdLog = zap.RedirectStdLog(logger)
-	logger.Info("otel_logger_initialized")
+	log.Printf("otel logger initialized service=%s version=%s env=%s", serviceName, serviceVersion, environment)
 	return logger, nil
 }
 
-func L() *zap.Logger {
-	if logger == nil {
-		return zap.NewNop()
-	}
-	return logger
-}
-
 func ShutdownLogger(ctx context.Context) error {
-	if undoStdLog != nil {
-		undoStdLog()
-	}
-	if logger != nil {
-		_ = logger.Sync()
-	}
 	if loggerProvider != nil {
 		if err := loggerProvider.Shutdown(ctx); err != nil {
 			return fmt.Errorf("shutdown logger provider: %w", err)

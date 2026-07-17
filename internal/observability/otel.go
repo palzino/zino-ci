@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net/url"
+	"os"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -20,8 +23,15 @@ var (
 	meterProvider  *sdkmetric.MeterProvider
 )
 
+const (
+	TracerAPI    = "zino-ci/api"
+	TracerDeploy = "zino-ci/deploy"
+	MeterName    = "zino-ci"
+)
+
 func InitOTel(serviceName, serviceVersion, environment, collectorEndpoint string, sampleRate float64) error {
 	ctx := context.Background()
+	collectorEndpoint = resolveCollectorEndpoint(collectorEndpoint)
 
 	res, err := newResource(ctx, serviceName, serviceVersion, environment)
 	if err != nil {
@@ -60,7 +70,7 @@ func setupTraceProvider(ctx context.Context, res *resource.Resource, endpoint st
 			sdktrace.WithBatchTimeout(5*time.Second),
 			sdktrace.WithMaxExportBatchSize(512),
 		),
-		sdktrace.WithSampler(sdktrace.TraceIDRatioBased(sampleRate)),
+		sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(sampleRate))),
 	)
 	otel.SetTracerProvider(tracerProvider)
 	return nil
@@ -102,4 +112,25 @@ func ShutdownOTel(ctx context.Context) error {
 		return fmt.Errorf("otel shutdown errors: %v", errs)
 	}
 	return nil
+}
+
+// resolveCollectorEndpoint prefers OTEL_EXPORTER_OTLP_ENDPOINT when set.
+func resolveCollectorEndpoint(configured string) string {
+	if ep := strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")); ep != "" {
+		return normalizeOTLPEndpoint(ep)
+	}
+	return configured
+}
+
+func normalizeOTLPEndpoint(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return raw
+	}
+
+	if u, err := url.Parse(raw); err == nil && u.Host != "" {
+		return u.Host
+	}
+
+	return strings.TrimPrefix(strings.TrimPrefix(raw, "https://"), "http://")
 }

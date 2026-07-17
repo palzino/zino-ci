@@ -16,6 +16,7 @@ import (
 
 	"zino-ci/internal/config"
 	"zino-ci/internal/jobs"
+	"zino-ci/internal/logger"
 	"zino-ci/internal/observability"
 	"zino-ci/internal/planner"
 )
@@ -53,8 +54,29 @@ type dashboardStats struct {
 
 type detailView struct {
 	Job            jobs.Job
+	TraceID        string
 	SucceededSteps int
 	FailedSteps    int
+}
+
+type jobView struct {
+	jobs.Job
+	TraceID string `json:"trace_id,omitempty"`
+}
+
+func enrichJob(job jobs.Job) jobView {
+	return jobView{
+		Job:     job,
+		TraceID: observability.TraceIDFromTraceparent(job.Traceparent),
+	}
+}
+
+func enrichJobs(items []jobs.Job) []jobView {
+	views := make([]jobView, len(items))
+	for i, job := range items {
+		views[i] = enrichJob(job)
+	}
+	return views
 }
 
 func NewServer(runtime *config.Runtime, jobStore *jobs.Store, exec executor) *Server {
@@ -113,7 +135,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleJobsAPI(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.jobStore.List())
+	writeJSON(w, http.StatusOK, enrichJobs(s.jobStore.List()))
 }
 
 func (s *Server) handleJobDetail(w http.ResponseWriter, r *http.Request) {
@@ -127,6 +149,7 @@ func (s *Server) handleJobDetail(w http.ResponseWriter, r *http.Request) {
 	succeeded, failed := stepCounts(job.Steps)
 	if err := s.detailTmpl.Execute(w, detailView{
 		Job:            job,
+		TraceID:        observability.TraceIDFromTraceparent(job.Traceparent),
 		SucceededSteps: succeeded,
 		FailedSteps:    failed,
 	}); err != nil {
@@ -142,17 +165,24 @@ func (s *Server) handleJobAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, job)
+	writeJSON(w, http.StatusOK, enrichJob(job))
 }
 
 func (s *Server) handleGiteaWebhook(w http.ResponseWriter, r *http.Request) {
-	ctx, span := otel.Tracer("zino-ci/api").Start(r.Context(), "webhook.gitea")
+	ctx, span := otel.Tracer(observability.TracerAPI).Start(r.Context(), "webhook.gitea")
 	defer span.End()
 
-	snapshot, ok := s.authenticate(w, r)
-	if !ok {
+	snapshot, authReason := s.authenticate(w, r)
+	if authReason != "" {
 		observability.RecordWebhook(ctx, "gitea", "", "", "auth_failed")
+		span.SetAttributes(attribute.String("webhook.auth_reason", authReason))
 		span.SetStatus(codes.Error, "webhook authentication failed")
+		logger.Log.WarnContext(ctx, "webhook_auth_failed",
+			"module", "api",
+			"provider", "gitea",
+			"result", "auth_failed",
+			"auth_reason", authReason,
+		)
 		return
 	}
 
@@ -161,6 +191,12 @@ func (s *Server) handleGiteaWebhook(w http.ResponseWriter, r *http.Request) {
 		observability.RecordWebhook(ctx, "gitea", "", "", "decode_failed")
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
+		logger.Log.WarnContext(ctx, "webhook_decode_failed",
+			"module", "api",
+			"provider", "gitea",
+			"result", "decode_failed",
+			"error", err,
+		)
 		http.Error(w, fmt.Sprintf("decode payload: %v", err), http.StatusBadRequest)
 		return
 	}
@@ -196,12 +232,33 @@ func (s *Server) handleGiteaWebhook(w http.ResponseWriter, r *http.Request) {
 		})
 		if storeErr != nil {
 			span.RecordError(storeErr)
+			logger.Log.ErrorContext(ctx, "webhook_store_failed",
+				"module", "api",
+				"provider", "gitea",
+				"result", "store_failed",
+				"repo", repoName,
+				"ref", ref,
+				"git_after", payload.After,
+				"error", storeErr,
+			)
 			http.Error(w, fmt.Sprintf("store rejected job: %v", storeErr), http.StatusInternalServerError)
 			return
 		}
 		observability.RecordJobTerminal(ctx, repoName, ref, string(jobs.StatusRejected), nil)
+		span.SetAttributes(attribute.String("job.id", rejectedJob.ID))
+		logger.Log.WarnContext(ctx, "webhook_rejected",
+			"module", "api",
+			"provider", "gitea",
+			"result", "rejected",
+			"job_id", rejectedJob.ID,
+			"repo", repoName,
+			"ref", ref,
+			"git_after", payload.After,
+			"reason", err.Error(),
+			"changed_paths", planner.ChangedPaths(payload),
+		)
 
-		writeJSON(w, http.StatusBadRequest, rejectedJob)
+		writeJSON(w, http.StatusBadRequest, enrichJob(rejectedJob))
 		return
 	}
 
@@ -230,6 +287,15 @@ func (s *Server) handleGiteaWebhook(w http.ResponseWriter, r *http.Request) {
 		observability.RecordWebhook(ctx, "gitea", repoName, ref, "store_failed")
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
+		logger.Log.ErrorContext(ctx, "webhook_store_failed",
+			"module", "api",
+			"provider", "gitea",
+			"result", "store_failed",
+			"repo", repoName,
+			"ref", ref,
+			"git_after", payload.After,
+			"error", err,
+		)
 		http.Error(w, fmt.Sprintf("store job: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -243,19 +309,42 @@ func (s *Server) handleGiteaWebhook(w http.ResponseWriter, r *http.Request) {
 	if jobStatus == jobs.StatusNoOp {
 		observability.RecordWebhook(ctx, "gitea", repoName, ref, "no_op")
 		observability.RecordJobTerminal(ctx, plan.RepoName, plan.Ref, string(jobs.StatusNoOp), nil)
+		logger.Log.InfoContext(ctx, "webhook_no_op",
+			"module", "api",
+			"provider", "gitea",
+			"result", "no_op",
+			"job_id", job.ID,
+			"repo", repoName,
+			"ref", ref,
+			"git_after", payload.After,
+			"reason", plan.Message,
+			"changed_paths", plan.ChangedPaths,
+		)
 	} else {
 		observability.RecordWebhook(ctx, "gitea", repoName, ref, "planned")
+		logger.Log.InfoContext(ctx, "webhook_planned",
+			"module", "api",
+			"provider", "gitea",
+			"result", "planned",
+			"job_id", job.ID,
+			"repo", repoName,
+			"ref", ref,
+			"git_after", payload.After,
+			"targets", plan.Targets,
+			"checkouts", plan.Checkouts,
+		)
 	}
 
 	if s.executor != nil && jobStatus == jobs.StatusPlanned {
 		s.executor.Start(ctx, job.ID, plan)
 	}
 
-	writeJSON(w, http.StatusAccepted, job)
+	span.SetStatus(codes.Ok, "")
+	writeJSON(w, http.StatusAccepted, enrichJob(job))
 }
 
 func (s *Server) handleConfigReload(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.authenticate(w, r); !ok {
+	if _, authReason := s.authenticate(w, r); authReason != "" {
 		return
 	}
 
@@ -279,18 +368,20 @@ func (s *Server) handleConfigReload(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (config.Snapshot, bool) {
+func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (config.Snapshot, string) {
 	snapshot := s.runtime.Snapshot()
 
-	if got := r.Header.Get(snapshot.Config.Auth.WebhookHeader); got == "" {
+	got := r.Header.Get(snapshot.Config.Auth.WebhookHeader)
+	if got == "" {
 		http.Error(w, "missing webhook token header", http.StatusUnauthorized)
-		return config.Snapshot{}, false
-	} else if !snapshot.Config.WebhookTokenMatches(got, snapshot.WebhookToken) {
+		return config.Snapshot{}, "missing_header"
+	}
+	if !snapshot.Config.WebhookTokenMatches(got, snapshot.WebhookToken) {
 		http.Error(w, "invalid webhook token", http.StatusUnauthorized)
-		return config.Snapshot{}, false
+		return config.Snapshot{}, "invalid_token"
 	}
 
-	return snapshot, true
+	return snapshot, ""
 }
 
 func buildStats(items []jobs.Job) dashboardStats {
@@ -1494,7 +1585,8 @@ const detailTemplate = `<!doctype html>
           repo: <span>{{.Job.Repo}}</span><br>
           ref: <span>{{.Job.Ref}}</span><br>
           trigger: <span>{{.Job.Trigger}}</span><br>
-          job id: <span>{{.Job.ID}}</span>
+          job id: <span>{{.Job.ID}}</span><br>
+          {{if .TraceID}}trace id: <span>{{.TraceID}}</span>{{end}}
         </div>
         <h1 class="console-title">execution record</h1>
         <p class="console-copy">{{if .Job.Message}}{{.Job.Message}}{{else}}No message recorded for this job.{{end}}</p>

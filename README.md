@@ -539,6 +539,53 @@ Likely next improvements:
 - optional SQLite persistence if usage grows
 - guarded `nginx-certbot` support
 
+## Observability
+
+`zino-ci` exports OpenTelemetry traces, metrics, and logs to an OTLP HTTP collector (Alloy in the sample `obs` stack).
+
+### Configuration
+
+`config.yml` `obs` section:
+
+```yaml
+obs:
+  service_name: zino-ci
+  service_version: 1.0.0
+  environment: prod
+  otel_collector_host: 192.168.0.243
+  otel_collector_port: "4319"
+  trace_sample_rate: 1.0
+```
+
+`OTEL_EXPORTER_OTLP_ENDPOINT` overrides the host/port from config when set (for example `http://192.168.0.243:4319`). Standard `OTEL_*` resource attributes from the environment are merged via `resource.WithFromEnv()`.
+
+### Signals
+
+| Signal | Path | Notes |
+|--------|------|-------|
+| Traces | `/v1/traces` | HTTP ingress (`otelhttp`), webhook span, async `deploy.job` → `deploy.checkout` / `deploy.target` / `deploy.step` / HTTP hooks |
+| Metrics | `/v1/metrics` | Job and step counters, duration histograms, active jobs gauge, per-target completion metrics |
+| Logs | `/v1/logs` | Text stderr + OTLP via `otelslog`; trace correlation from request context |
+
+### Key metrics
+
+- `zino_ci_active_jobs` — gauge of running deployments
+- `zino_ci_jobs_completed_total{repo,ref,status}` — job outcomes
+- `zino_ci_job_duration_seconds` — end-to-end job time
+- `zino_ci_targets_completed{repo,ref,target,executor,status}` — per-target outcomes (for “popular job types”)
+- `zino_ci_target_duration_seconds` — per-target latency by executor
+- `zino_ci_steps_completed_total{scope,target,checkout,step,status}` — step-level success/failure
+- `zino_ci_webhook_requests_total{provider,repo,ref,result}` — webhook ingress outcomes
+- `zino_ci_deploy_lock_wait_seconds{lock_type,name}` — time blocked waiting for checkout/target locks
+
+Job API responses and `/jobs/{id}` include a `trace_id` field parsed from the stored traceparent for Tempo/Loki drill-down.
+
+Grafana dashboard and alert rules live under `monitoring/` (Terraform). Apply with your Grafana credentials when the monitoring stack changes.
+
+### Trace propagation
+
+Webhook handling injects W3C `traceparent` into each job record. Background execution continues that trace. Outbound deployment HTTP hooks inject trace context into request headers so downstream services can join the same trace when instrumented.
+
 ## Development
 
 Run tests:

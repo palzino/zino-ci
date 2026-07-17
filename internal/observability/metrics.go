@@ -18,16 +18,19 @@ var (
 	jobsStarted     metric.Int64Counter
 	jobsCompleted   metric.Int64Counter
 	jobDuration     metric.Float64Histogram
-	stepsCompleted  metric.Int64Counter
-	stepDuration    metric.Float64Histogram
-	activeJobsGauge metric.Int64ObservableGauge
+	stepsCompleted    metric.Int64Counter
+	stepDuration      metric.Float64Histogram
+	targetsCompleted  metric.Int64Counter
+	targetDuration    metric.Float64Histogram
+	lockWait          metric.Float64Histogram
+	activeJobsGauge   metric.Int64ObservableGauge
 
 	activeJobs atomic.Int64
 )
 
 func initMetrics() {
 	metricsOnce.Do(func() {
-		meter := otel.Meter("zino-ci")
+		meter := otel.Meter(MeterName)
 
 		webhookRequests, _ = meter.Int64Counter(
 			"zino_ci_webhook_requests",
@@ -54,6 +57,20 @@ func initMetrics() {
 			"zino_ci_step_duration_seconds",
 			metric.WithUnit("s"),
 			metric.WithDescription("Deployment step duration in seconds."),
+		)
+		targetsCompleted, _ = meter.Int64Counter(
+			"zino_ci_targets_completed",
+			metric.WithDescription("Deployment targets completed by status."),
+		)
+		targetDuration, _ = meter.Float64Histogram(
+			"zino_ci_target_duration_seconds",
+			metric.WithUnit("s"),
+			metric.WithDescription("Deployment target execution duration in seconds."),
+		)
+		lockWait, _ = meter.Float64Histogram(
+			"zino_ci_deploy_lock_wait_seconds",
+			metric.WithUnit("s"),
+			metric.WithDescription("Time spent waiting to acquire deploy locks."),
 		)
 		activeJobsGauge, _ = meter.Int64ObservableGauge(
 			"zino_ci_active_jobs",
@@ -124,17 +141,52 @@ func RecordJobTerminal(ctx context.Context, repo, ref, status string, targets []
 	))
 }
 
-func RecordStepCompleted(ctx context.Context, scope, stepName, status string, startedAt, finishedAt time.Time) {
+func RecordStepCompleted(ctx context.Context, scope, target, checkout, stepName, status string, startedAt, finishedAt time.Time) {
 	initMetrics()
-	attrs := metric.WithAttributes(
+	attrList := []attribute.KeyValue{
 		attribute.String("scope", scope),
 		attribute.String("step", stepName),
 		attribute.String("status", status),
-	)
+	}
+	if target != "" {
+		attrList = append(attrList, attribute.String("target", target))
+	}
+	if checkout != "" {
+		attrList = append(attrList, attribute.String("checkout", checkout))
+	}
+	attrs := metric.WithAttributes(attrList...)
 	if stepsCompleted != nil {
 		stepsCompleted.Add(ctx, 1, attrs)
 	}
 	if stepDuration != nil && !startedAt.IsZero() && !finishedAt.IsZero() {
 		stepDuration.Record(ctx, finishedAt.Sub(startedAt).Seconds(), attrs)
 	}
+}
+
+func RecordTargetCompleted(ctx context.Context, repo, ref, target, executor, status string, startedAt time.Time) {
+	initMetrics()
+	attrs := metric.WithAttributes(
+		attribute.String("repo", repo),
+		attribute.String("ref", ref),
+		attribute.String("target", target),
+		attribute.String("executor", executor),
+		attribute.String("status", status),
+	)
+	if targetsCompleted != nil {
+		targetsCompleted.Add(ctx, 1, attrs)
+	}
+	if targetDuration != nil && !startedAt.IsZero() {
+		targetDuration.Record(ctx, time.Since(startedAt).Seconds(), attrs)
+	}
+}
+
+func RecordLockWait(ctx context.Context, lockType, name string, wait time.Duration) {
+	initMetrics()
+	if lockWait == nil || wait <= 0 {
+		return
+	}
+	lockWait.Record(ctx, wait.Seconds(), metric.WithAttributes(
+		attribute.String("lock_type", lockType),
+		attribute.String("name", name),
+	))
 }

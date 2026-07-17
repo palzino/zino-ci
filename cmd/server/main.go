@@ -14,6 +14,7 @@ import (
 	"zino-ci/internal/config"
 	"zino-ci/internal/deploy"
 	"zino-ci/internal/jobs"
+	"zino-ci/internal/logger"
 	"zino-ci/internal/observability"
 )
 
@@ -39,8 +40,10 @@ func main() {
 		}
 	}()
 
-	if _, err := observability.InitLogger(obs.ServiceName, obs.ServiceVersion, obs.Environment, obs.CollectorEndpoint()); err != nil {
+	if slogLogger, err := observability.InitLogger(obs.ServiceName, obs.ServiceVersion, obs.Environment, obs.CollectorEndpoint()); err != nil {
 		log.Fatalf("initialize OTel logger: %v", err)
+	} else {
+		logger.SetDefault(slogLogger)
 	}
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -67,7 +70,16 @@ func main() {
 	)
 
 	server := api.NewServer(runtimeCfg, jobStore, engine)
-	handler := otelhttp.NewHandler(server.Handler(), "zino-ci.http")
+	handler := otelhttp.NewHandler(
+		server.Handler(),
+		"zino-ci.http",
+		otelhttp.WithSpanNameFormatter(func(_ string, r *http.Request) string {
+			if r.Pattern != "" {
+				return r.Method + " " + r.Pattern
+			}
+			return r.Method + " " + r.URL.Path
+		}),
+	)
 	if err := http.ListenAndServe(snapshot.Config.Server.ListenAddress, handler); err != nil {
 		log.Fatalf("serve: %v", err)
 	}
