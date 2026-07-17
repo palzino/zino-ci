@@ -174,7 +174,7 @@ func (s *Server) handleGiteaWebhook(w http.ResponseWriter, r *http.Request) {
 
 	snapshot, authReason := s.authenticate(w, r)
 	if authReason != "" {
-		observability.RecordWebhook(ctx, "gitea", "", "", "auth_failed")
+		observability.RecordWebhook(ctx, "gitea", "", "auth_failed")
 		span.SetAttributes(attribute.String("webhook.auth_reason", authReason))
 		span.SetStatus(codes.Error, "webhook authentication failed")
 		logger.Log.WarnContext(ctx, "webhook_auth_failed",
@@ -188,7 +188,7 @@ func (s *Server) handleGiteaWebhook(w http.ResponseWriter, r *http.Request) {
 
 	var payload planner.GiteaPushPayload
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-		observability.RecordWebhook(ctx, "gitea", "", "", "decode_failed")
+		observability.RecordWebhook(ctx, "gitea", "", "decode_failed")
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		logger.Log.WarnContext(ctx, "webhook_decode_failed",
@@ -214,7 +214,7 @@ func (s *Server) handleGiteaWebhook(w http.ResponseWriter, r *http.Request) {
 
 	plan, err := planner.PlanGiteaPush(snapshot.Config, payload)
 	if err != nil {
-		observability.RecordWebhook(ctx, "gitea", repoName, ref, "rejected")
+		observability.RecordWebhook(ctx, "gitea", repoName, "rejected")
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		carrier := propagation.MapCarrier{}
@@ -244,7 +244,7 @@ func (s *Server) handleGiteaWebhook(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, fmt.Sprintf("store rejected job: %v", storeErr), http.StatusInternalServerError)
 			return
 		}
-		observability.RecordJobTerminal(ctx, repoName, ref, string(jobs.StatusRejected), nil)
+		observability.RecordJobTerminal(ctx, repoName, string(jobs.StatusRejected), nil)
 		span.SetAttributes(attribute.String("job.id", rejectedJob.ID))
 		logger.Log.WarnContext(ctx, "webhook_rejected",
 			"module", "api",
@@ -284,7 +284,7 @@ func (s *Server) handleGiteaWebhook(w http.ResponseWriter, r *http.Request) {
 		RolloutGroups: plan.RolloutGroups,
 	})
 	if err != nil {
-		observability.RecordWebhook(ctx, "gitea", repoName, ref, "store_failed")
+		observability.RecordWebhook(ctx, "gitea", repoName, "store_failed")
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		logger.Log.ErrorContext(ctx, "webhook_store_failed",
@@ -307,8 +307,8 @@ func (s *Server) handleGiteaWebhook(w http.ResponseWriter, r *http.Request) {
 		attribute.Int("job.checkouts", len(plan.Checkouts)),
 	)
 	if jobStatus == jobs.StatusNoOp {
-		observability.RecordWebhook(ctx, "gitea", repoName, ref, "no_op")
-		observability.RecordJobTerminal(ctx, plan.RepoName, plan.Ref, string(jobs.StatusNoOp), nil)
+		observability.RecordWebhook(ctx, "gitea", repoName, "no_op")
+		observability.RecordJobTerminal(ctx, plan.RepoName, string(jobs.StatusNoOp), nil)
 		logger.Log.InfoContext(ctx, "webhook_no_op",
 			"module", "api",
 			"provider", "gitea",
@@ -321,7 +321,7 @@ func (s *Server) handleGiteaWebhook(w http.ResponseWriter, r *http.Request) {
 			"changed_paths", plan.ChangedPaths,
 		)
 	} else {
-		observability.RecordWebhook(ctx, "gitea", repoName, ref, "planned")
+		observability.RecordWebhook(ctx, "gitea", repoName, "planned")
 		logger.Log.InfoContext(ctx, "webhook_planned",
 			"module", "api",
 			"provider", "gitea",

@@ -570,17 +570,40 @@ obs:
 ### Key metrics
 
 - `zino_ci_active_jobs` — gauge of running deployments
-- `zino_ci_jobs_completed_total{repo,ref,status}` — job outcomes
+- `zino_ci_jobs_completed_total{repo,status}` — executed job outcomes (succeeded/failed)
+- `zino_ci_jobs_terminal_total{repo,status}` — jobs that never ran (rejected, no-op)
 - `zino_ci_job_duration_seconds` — end-to-end job time
-- `zino_ci_targets_completed{repo,ref,target,executor,status}` — per-target outcomes (for “popular job types”)
+- `zino_ci_targets_completed{repo,target,executor,status}` — per-target outcomes
 - `zino_ci_target_duration_seconds` — per-target latency by executor
-- `zino_ci_steps_completed_total{scope,target,checkout,step,status}` — step-level success/failure
-- `zino_ci_webhook_requests_total{provider,repo,ref,result}` — webhook ingress outcomes
+- `zino_ci_steps_completed_total{repo,scope,target,checkout,step,status}` — step-level success/failure
+- `zino_ci_webhook_requests_total{provider,repo,result}` — webhook ingress outcomes
 - `zino_ci_deploy_lock_wait_seconds{lock_type,name}` — time blocked waiting for checkout/target locks
 
 Job API responses and `/jobs/{id}` include a `trace_id` field parsed from the stored traceparent for Tempo/Loki drill-down.
 
 Grafana dashboard and alert rules live under `monitoring/` (Terraform). Apply with your Grafana credentials when the monitoring stack changes.
+
+### Debugging workflow
+
+**From a failed job ID:**
+```logql
+{service="zino-ci"} | json | job_id="<id>"
+```
+
+**Recent failures (also on the Grafana dashboard):**
+```logql
+{service="zino-ci"} | json | message=~"deployment_step_failed|deployment_job_failed|webhook_rejected"
+```
+
+**From `trace_id` on the job API → Tempo:**
+```
+{ resource.service.name = "zino-ci" && trace.trace_id = "<trace_id>" }
+```
+
+**Webhook ingress issues:**
+```logql
+{service="zino-ci"} | json | message=~"webhook_" | repo="ZinoHub"
+```
 
 ### Trace propagation
 

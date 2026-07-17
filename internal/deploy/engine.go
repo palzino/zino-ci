@@ -85,6 +85,8 @@ func (e *Engine) runWithParent(parent context.Context, jobID string, plan planne
 		attribute.String("job.id", jobID),
 		attribute.String("repo.name", plan.RepoName),
 		attribute.String("git.ref", plan.Ref),
+		attribute.String("git.after", plan.After),
+		attribute.String("git.before", plan.Before),
 		attribute.Int("target.count", len(plan.Targets)),
 		attribute.Int("checkout.count", len(plan.Checkouts)),
 	)
@@ -111,7 +113,7 @@ func (e *Engine) runWithParent(parent context.Context, jobID string, plan planne
 					job.ExecutionEndedAt = time.Now().UTC()
 					return nil
 				})
-				observability.RecordJobCompleted(ctx, plan.RepoName, plan.Ref, string(jobs.StatusFailed), plan.Targets, startedAt)
+				observability.RecordJobCompleted(ctx, plan.RepoName, string(jobs.StatusFailed), plan.Targets, startedAt)
 			}
 			err := fmt.Errorf("panic: %v", r)
 			span.RecordError(err)
@@ -133,13 +135,15 @@ func (e *Engine) runWithParent(parent context.Context, jobID string, plan planne
 		)
 		return
 	}
-	observability.RecordJobStarted(ctx, plan.RepoName, plan.Ref, plan.Targets)
+	observability.RecordJobStarted(ctx, plan.RepoName, plan.Targets)
 	jobStarted = true
 	logger.Log.InfoContext(ctx, "deployment_job_started",
 		"module", "deploy",
 		"job_id", jobID,
 		"repo", plan.RepoName,
 		"ref", plan.Ref,
+		"git_after", plan.After,
+		"git_before", plan.Before,
 		"targets", plan.Targets,
 	)
 
@@ -150,7 +154,7 @@ func (e *Engine) runWithParent(parent context.Context, jobID string, plan planne
 			job.ExecutionEndedAt = time.Now().UTC()
 			return nil
 		})
-		observability.RecordJobCompleted(ctx, plan.RepoName, plan.Ref, string(jobs.StatusFailed), plan.Targets, startedAt)
+		observability.RecordJobCompleted(ctx, plan.RepoName, string(jobs.StatusFailed), plan.Targets, startedAt)
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		logger.Log.ErrorContext(ctx, "deployment_job_failed",
@@ -158,6 +162,7 @@ func (e *Engine) runWithParent(parent context.Context, jobID string, plan planne
 			"job_id", jobID,
 			"repo", plan.RepoName,
 			"ref", plan.Ref,
+			"git_after", plan.After,
 			"targets", plan.Targets,
 			"error", err,
 		)
@@ -179,13 +184,14 @@ func (e *Engine) runWithParent(parent context.Context, jobID string, plan planne
 		job.ExecutionEndedAt = time.Now().UTC()
 		return nil
 	})
-	observability.RecordJobCompleted(ctx, plan.RepoName, plan.Ref, string(jobs.StatusSucceeded), plan.Targets, startedAt)
+	observability.RecordJobCompleted(ctx, plan.RepoName, string(jobs.StatusSucceeded), plan.Targets, startedAt)
 	span.SetStatus(codes.Ok, "")
 	logger.Log.InfoContext(ctx, "deployment_job_succeeded",
 		"module", "deploy",
 		"job_id", jobID,
 		"repo", plan.RepoName,
 		"ref", plan.Ref,
+		"git_after", plan.After,
 		"targets", plan.Targets,
 	)
 }
@@ -197,7 +203,7 @@ func (e *Engine) execute(ctx context.Context, jobID string, plan planner.Plan, c
 
 		unlockCheckout := e.acquireLock(ctx, "checkout:"+checkoutName, "checkout", checkoutName)
 		if checkout.RequiresSync() {
-			if err := e.syncCheckout(ctx, jobID, checkoutName, host, checkout.Cwd, plan.Ref); err != nil {
+			if err := e.syncCheckout(ctx, jobID, plan.RepoName, checkoutName, host, checkout.Cwd, plan.Ref); err != nil {
 				unlockCheckout()
 				return err
 			}
@@ -219,7 +225,7 @@ func (e *Engine) execute(ctx context.Context, jobID string, plan planner.Plan, c
 	return nil
 }
 
-func (e *Engine) syncCheckout(ctx context.Context, jobID, checkoutName string, host config.Host, cwd, ref string) error {
+func (e *Engine) syncCheckout(ctx context.Context, jobID, repo, checkoutName string, host config.Host, cwd, ref string) error {
 	ctx, span := otel.Tracer(observability.TracerDeploy).Start(ctx, "deploy.checkout")
 	defer span.End()
 	span.SetAttributes(
@@ -240,7 +246,7 @@ func (e *Engine) syncCheckout(ctx context.Context, jobID, checkoutName string, h
 	}
 
 	for _, step := range steps {
-		if _, err := e.runStep(ctx, jobID, checkoutName, "", checkoutName, step.name, host, cwd, step.command); err != nil {
+		if _, err := e.runStep(ctx, jobID, repo, checkoutName, "", checkoutName, step.name, host, cwd, step.command); err != nil {
 			span.RecordError(err)
 			span.SetStatus(codes.Error, err.Error())
 			return fmt.Errorf("checkout %s: %w", checkoutName, err)
@@ -276,100 +282,100 @@ func (e *Engine) executeTarget(ctx context.Context, jobID, repo, ref, targetName
 		} else {
 			span.SetStatus(codes.Ok, "")
 		}
-		observability.RecordTargetCompleted(ctx, repo, ref, targetName, target.Executor, status, startedAt)
+		observability.RecordTargetCompleted(ctx, repo, targetName, target.Executor, status, startedAt)
 	}()
 
-	if err = e.runHTTPActions(ctx, jobID, targetName, "pre-http", target.PreHTTP); err != nil {
+	if err = e.runHTTPActions(ctx, jobID, repo, targetName, "pre-http", target.PreHTTP); err != nil {
 		return err
 	}
-	if err = e.waitHTTP(ctx, jobID, targetName, "pre-wait-http", target.PreWaitHTTP); err != nil {
+	if err = e.waitHTTP(ctx, jobID, repo, targetName, "pre-wait-http", target.PreWaitHTTP); err != nil {
 		return err
 	}
 
 	switch target.Executor {
 	case "docker-compose":
 		for _, command := range target.Steps {
-			if _, err = e.runStep(ctx, jobID, targetName, targetName, target.Checkout, "docker-compose", host, target.Workdir, command); err != nil {
+			if _, err = e.runStep(ctx, jobID, repo, targetName, targetName, target.Checkout, "docker-compose", host, target.Workdir, command); err != nil {
 				return err
 			}
 		}
 	case "openrc-build":
 		for _, command := range target.BuildSteps {
-			if _, err = e.runStep(ctx, jobID, targetName, targetName, target.Checkout, "build", host, target.Workdir, command); err != nil {
+			if _, err = e.runStep(ctx, jobID, repo, targetName, targetName, target.Checkout, "build", host, target.Workdir, command); err != nil {
 				return err
 			}
 		}
 		for _, command := range target.DeploySteps {
-			if _, err = e.runStep(ctx, jobID, targetName, targetName, target.Checkout, "deploy", host, target.Workdir, command); err != nil {
+			if _, err = e.runStep(ctx, jobID, repo, targetName, targetName, target.Checkout, "deploy", host, target.Workdir, command); err != nil {
 				return err
 			}
 		}
 	case "systemd-build":
 		for _, command := range target.BuildSteps {
-			if _, err = e.runStep(ctx, jobID, targetName, targetName, target.Checkout, "build", host, target.Workdir, command); err != nil {
+			if _, err = e.runStep(ctx, jobID, repo, targetName, targetName, target.Checkout, "build", host, target.Workdir, command); err != nil {
 				return err
 			}
 		}
-		if _, err = e.runStep(ctx, jobID, targetName, targetName, target.Checkout, "service stop", host, target.Workdir, target.ServiceControl.Stop); err != nil {
+		if _, err = e.runStep(ctx, jobID, repo, targetName, targetName, target.Checkout, "service stop", host, target.Workdir, target.ServiceControl.Stop); err != nil {
 			return err
 		}
 		for _, command := range target.DeploySteps {
-			if _, err = e.runStep(ctx, jobID, targetName, targetName, target.Checkout, "deploy", host, target.Workdir, command); err != nil {
+			if _, err = e.runStep(ctx, jobID, repo, targetName, targetName, target.Checkout, "deploy", host, target.Workdir, command); err != nil {
 				return err
 			}
 		}
-		if _, err = e.runStep(ctx, jobID, targetName, targetName, target.Checkout, "service start", host, target.Workdir, target.ServiceControl.Start); err != nil {
+		if _, err = e.runStep(ctx, jobID, repo, targetName, targetName, target.Checkout, "service start", host, target.Workdir, target.ServiceControl.Start); err != nil {
 			return err
 		}
 	case "file-sync":
-		if err = e.runFileSync(ctx, jobID, targetName, target.Checkout, host, target.Workdir, target.Files); err != nil {
+		if err = e.runFileSync(ctx, jobID, repo, targetName, target.Checkout, host, target.Workdir, target.Files); err != nil {
 			return err
 		}
 	case "build-sync":
 		for _, command := range target.BuildSteps {
-			if _, err = e.runStep(ctx, jobID, targetName, targetName, target.Checkout, "build", host, target.Workdir, command); err != nil {
+			if _, err = e.runStep(ctx, jobID, repo, targetName, targetName, target.Checkout, "build", host, target.Workdir, command); err != nil {
 				return err
 			}
 		}
-		if err = e.runFileSync(ctx, jobID, targetName, target.Checkout, host, target.Workdir, target.Files); err != nil {
+		if err = e.runFileSync(ctx, jobID, repo, targetName, target.Checkout, host, target.Workdir, target.Files); err != nil {
 			return err
 		}
 	case "nginx-git":
-		if _, err = e.runStep(ctx, jobID, targetName, targetName, target.Checkout, "nginx test", host, checkoutCfg.Cwd, target.ConfigTestCommand); err != nil {
+		if _, err = e.runStep(ctx, jobID, repo, targetName, targetName, target.Checkout, "nginx test", host, checkoutCfg.Cwd, target.ConfigTestCommand); err != nil {
 			return err
 		}
-		if _, err = e.runStep(ctx, jobID, targetName, targetName, target.Checkout, "nginx reload", host, checkoutCfg.Cwd, target.ReloadCommand); err != nil {
+		if _, err = e.runStep(ctx, jobID, repo, targetName, targetName, target.Checkout, "nginx reload", host, checkoutCfg.Cwd, target.ReloadCommand); err != nil {
 			return err
 		}
 	case "git-compose":
 		services := strings.Join(target.AllowedServices, " ")
 		command := fmt.Sprintf("docker compose -f %s up -d %s", shellQuote(target.ComposeFile), services)
-		if _, err = e.runStep(ctx, jobID, targetName, targetName, target.Checkout, "compose up", host, checkoutCfg.Cwd, command); err != nil {
+		if _, err = e.runStep(ctx, jobID, repo, targetName, targetName, target.Checkout, "compose up", host, checkoutCfg.Cwd, command); err != nil {
 			return err
 		}
 	default:
 		return fmt.Errorf("target %s: executor %s is not implemented", targetName, target.Executor)
 	}
 
-	if err = e.waitHTTP(ctx, jobID, targetName, "post-wait-http", target.PostWaitHTTP); err != nil {
+	if err = e.waitHTTP(ctx, jobID, repo, targetName, "post-wait-http", target.PostWaitHTTP); err != nil {
 		return err
 	}
-	if err = e.runHTTPActions(ctx, jobID, targetName, "post-http", target.PostHTTP); err != nil {
+	if err = e.runHTTPActions(ctx, jobID, repo, targetName, "post-http", target.PostHTTP); err != nil {
 		return err
 	}
 
 	return nil
 }
 
-func (e *Engine) runFileSync(ctx context.Context, jobID, targetName, checkout string, host config.Host, workdir string, files []config.FileSync) error {
+func (e *Engine) runFileSync(ctx context.Context, jobID, repo, targetName, checkout string, host config.Host, workdir string, files []config.FileSync) error {
 	for _, file := range files {
 		copyCommand := fmt.Sprintf("cp %s %s", shellQuote(file.Source), shellQuote(file.Destination))
-		if _, err := e.runStep(ctx, jobID, targetName, targetName, checkout, "copy file", host, workdir, copyCommand); err != nil {
+		if _, err := e.runStep(ctx, jobID, repo, targetName, targetName, checkout, "copy file", host, workdir, copyCommand); err != nil {
 			return err
 		}
 		if strings.TrimSpace(file.Mode) != "" {
 			chmodCommand := fmt.Sprintf("chmod %s %s", shellQuote(file.Mode), shellQuote(file.Destination))
-			if _, err := e.runStep(ctx, jobID, targetName, targetName, checkout, "chmod file", host, workdir, chmodCommand); err != nil {
+			if _, err := e.runStep(ctx, jobID, repo, targetName, targetName, checkout, "chmod file", host, workdir, chmodCommand); err != nil {
 				return err
 			}
 		}
@@ -377,20 +383,20 @@ func (e *Engine) runFileSync(ctx context.Context, jobID, targetName, checkout st
 	return nil
 }
 
-func (e *Engine) runHTTPActions(ctx context.Context, jobID, targetName, phase string, actions []config.HTTPAction) error {
+func (e *Engine) runHTTPActions(ctx context.Context, jobID, repo, targetName, phase string, actions []config.HTTPAction) error {
 	for _, action := range actions {
 		stepName := strings.TrimSpace(action.Name)
 		if stepName == "" {
 			stepName = phase
 		}
-		if _, err := e.runHTTPAction(ctx, jobID, targetName, stepName, action); err != nil {
+		if _, err := e.runHTTPAction(ctx, jobID, repo, targetName, stepName, action); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (e *Engine) runHTTPAction(ctx context.Context, jobID, targetName, stepName string, action config.HTTPAction) (string, error) {
+func (e *Engine) runHTTPAction(ctx context.Context, jobID, repo, targetName, stepName string, action config.HTTPAction) (string, error) {
 	ctx, span := otel.Tracer(observability.TracerDeploy).Start(ctx, "deploy.http_action")
 	defer span.End()
 
@@ -424,7 +430,7 @@ func (e *Engine) runHTTPAction(ctx context.Context, jobID, targetName, stepName 
 		span.SetStatus(codes.Error, err.Error())
 		finishedAt := time.Now().UTC()
 		output := err.Error()
-		if updateErr := e.recordLocalStep(ctx, jobID, targetName, targetName, "", stepName, command, jobs.StepFailed, output, startedAt, finishedAt); updateErr != nil {
+		if updateErr := e.recordLocalStep(ctx, jobID, repo, targetName, targetName, "", stepName, command, jobs.StepFailed, output, startedAt, finishedAt); updateErr != nil {
 			return output, updateErr
 		}
 		return output, fmt.Errorf("%s on %s failed: command=%q: error=%w", stepName, targetName, command, err)
@@ -441,7 +447,7 @@ func (e *Engine) runHTTPAction(ctx context.Context, jobID, targetName, stepName 
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		output := err.Error()
-		if updateErr := e.recordLocalStep(ctx, jobID, targetName, targetName, "", stepName, command, jobs.StepFailed, output, startedAt, finishedAt); updateErr != nil {
+		if updateErr := e.recordLocalStep(ctx, jobID, repo, targetName, targetName, "", stepName, command, jobs.StepFailed, output, startedAt, finishedAt); updateErr != nil {
 			return output, updateErr
 		}
 		return output, fmt.Errorf("%s on %s failed: command=%q: error=%w", stepName, targetName, command, err)
@@ -455,7 +461,7 @@ func (e *Engine) runHTTPAction(ctx context.Context, jobID, targetName, stepName 
 	if resp.StatusCode != expectedStatus {
 		status = jobs.StepFailed
 	}
-	if updateErr := e.recordLocalStep(ctx, jobID, targetName, targetName, "", stepName, command, status, output, startedAt, finishedAt); updateErr != nil {
+	if updateErr := e.recordLocalStep(ctx, jobID, repo, targetName, targetName, "", stepName, command, status, output, startedAt, finishedAt); updateErr != nil {
 		return output, updateErr
 	}
 	if status == jobs.StepFailed {
@@ -468,20 +474,20 @@ func (e *Engine) runHTTPAction(ctx context.Context, jobID, targetName, stepName 
 	return output, nil
 }
 
-func (e *Engine) waitHTTP(ctx context.Context, jobID, targetName, phase string, waits []config.HTTPWait) error {
+func (e *Engine) waitHTTP(ctx context.Context, jobID, repo, targetName, phase string, waits []config.HTTPWait) error {
 	for _, wait := range waits {
 		stepName := strings.TrimSpace(wait.Name)
 		if stepName == "" {
 			stepName = phase
 		}
-		if _, err := e.waitHTTPCheck(ctx, jobID, targetName, stepName, wait); err != nil {
+		if _, err := e.waitHTTPCheck(ctx, jobID, repo, targetName, stepName, wait); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (e *Engine) waitHTTPCheck(ctx context.Context, jobID, targetName, stepName string, wait config.HTTPWait) (string, error) {
+func (e *Engine) waitHTTPCheck(ctx context.Context, jobID, repo, targetName, stepName string, wait config.HTTPWait) (string, error) {
 	ctx, span := otel.Tracer(observability.TracerDeploy).Start(ctx, "deploy.http_wait")
 	defer span.End()
 
@@ -520,7 +526,7 @@ func (e *Engine) waitHTTPCheck(ctx context.Context, jobID, targetName, stepName 
 		if ok {
 			finishedAt := time.Now().UTC()
 			output = fmt.Sprintf("attempts=%d\n%s", attempts, output)
-			if updateErr := e.recordLocalStep(ctx, jobID, targetName, targetName, "", stepName, command, jobs.StepSucceeded, output, startedAt, finishedAt); updateErr != nil {
+			if updateErr := e.recordLocalStep(ctx, jobID, repo, targetName, targetName, "", stepName, command, jobs.StepSucceeded, output, startedAt, finishedAt); updateErr != nil {
 				return output, updateErr
 			}
 			span.SetAttributes(attribute.Int("wait.attempts", attempts))
@@ -538,7 +544,7 @@ func (e *Engine) waitHTTPCheck(ctx context.Context, jobID, targetName, stepName 
 			timer.Stop()
 			finishedAt := time.Now().UTC()
 			output := fmt.Sprintf("attempts=%d\n%s\ncontext error: %v", attempts, lastOutput, ctx.Err())
-			if updateErr := e.recordLocalStep(ctx, jobID, targetName, targetName, "", stepName, command, jobs.StepFailed, output, startedAt, finishedAt); updateErr != nil {
+			if updateErr := e.recordLocalStep(ctx, jobID, repo, targetName, targetName, "", stepName, command, jobs.StepFailed, output, startedAt, finishedAt); updateErr != nil {
 				return output, updateErr
 			}
 			span.SetAttributes(attribute.Int("wait.attempts", attempts))
@@ -551,7 +557,7 @@ func (e *Engine) waitHTTPCheck(ctx context.Context, jobID, targetName, stepName 
 
 	finishedAt := time.Now().UTC()
 	output := fmt.Sprintf("attempts=%d\n%s", attempts, lastOutput)
-	if updateErr := e.recordLocalStep(ctx, jobID, targetName, targetName, "", stepName, command, jobs.StepFailed, output, startedAt, finishedAt); updateErr != nil {
+	if updateErr := e.recordLocalStep(ctx, jobID, repo, targetName, targetName, "", stepName, command, jobs.StepFailed, output, startedAt, finishedAt); updateErr != nil {
 		return output, updateErr
 	}
 	err := fmt.Errorf("timed out after %s", timeout)
@@ -600,7 +606,7 @@ func (e *Engine) checkHTTPWaitOnce(ctx context.Context, method, url string, expe
 	return output, true
 }
 
-func (e *Engine) recordLocalStep(ctx context.Context, jobID, scope, target, checkout, stepName, command string, status jobs.StepStatus, output string, startedAt, finishedAt time.Time) error {
+func (e *Engine) recordLocalStep(ctx context.Context, jobID, repo, scope, target, checkout, stepName, command string, status jobs.StepStatus, output string, startedAt, finishedAt time.Time) error {
 	step := jobs.Step{
 		Name:       stepName,
 		Scope:      scope,
@@ -622,12 +628,13 @@ func (e *Engine) recordLocalStep(ctx context.Context, jobID, scope, target, chec
 	if updateErr != nil {
 		return updateErr
 	}
-	observability.RecordStepCompleted(ctx, scope, target, checkout, stepName, string(status), startedAt, finishedAt)
+	observability.RecordStepCompleted(ctx, repo, scope, target, checkout, stepName, string(status), startedAt, finishedAt)
 	duration := finishedAt.Sub(startedAt)
 	if status == jobs.StepFailed {
 		logger.Log.ErrorContext(ctx, "deployment_step_failed",
 			"module", "deploy",
 			"job_id", jobID,
+			"repo", repo,
 			"scope", scope,
 			"target", target,
 			"checkout", checkout,
@@ -666,7 +673,7 @@ func secondsOrDefault(value int, fallback int) time.Duration {
 	return time.Duration(value) * time.Second
 }
 
-func (e *Engine) runStep(ctx context.Context, jobID, scope, target, checkout, stepName string, host config.Host, workdir, command string) (string, error) {
+func (e *Engine) runStep(ctx context.Context, jobID, repo, scope, target, checkout, stepName string, host config.Host, workdir, command string) (string, error) {
 	ctx, span := otel.Tracer(observability.TracerDeploy).Start(ctx, "deploy.step")
 	defer span.End()
 	span.SetAttributes(
@@ -724,13 +731,14 @@ func (e *Engine) runStep(ctx context.Context, jobID, scope, target, checkout, st
 		)
 		return output, updateErr
 	}
-	observability.RecordStepCompleted(ctx, scope, target, checkout, stepName, string(step.Status), startedAt, finishedAt)
+	observability.RecordStepCompleted(ctx, repo, scope, target, checkout, stepName, string(step.Status), startedAt, finishedAt)
 	duration := finishedAt.Sub(startedAt)
 	if err != nil {
 		outputSummary := summarizeOutput(output, maxFailureOutputLength)
 		logger.Log.ErrorContext(ctx, "deployment_step_failed",
 			"module", "deploy",
 			"job_id", jobID,
+			"repo", repo,
 			"scope", scope,
 			"target", target,
 			"checkout", checkout,
@@ -749,6 +757,7 @@ func (e *Engine) runStep(ctx context.Context, jobID, scope, target, checkout, st
 	logger.Log.InfoContext(ctx, "deployment_step_completed",
 		"module", "deploy",
 		"job_id", jobID,
+		"repo", repo,
 		"scope", scope,
 		"target", target,
 		"checkout", checkout,

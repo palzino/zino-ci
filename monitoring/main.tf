@@ -30,6 +30,11 @@ variable "prometheus_datasource_uid" {
   default = "prometheus"
 }
 
+variable "loki_datasource_uid" {
+  type    = string
+  default = "loki"
+}
+
 variable "email_to" {
   type    = string
   default = "emails@palvir.dev"
@@ -47,6 +52,7 @@ resource "grafana_dashboard" "zino_ci_overview" {
   folder = grafana_folder.zino_ci.id
   config_json = templatefile("${path.module}/dashboards/zino-ci-overview.json.tftpl", {
     prometheus_uid = var.prometheus_datasource_uid
+    loki_uid       = var.loki_datasource_uid
   })
 }
 

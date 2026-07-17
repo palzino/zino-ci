@@ -17,13 +17,14 @@ var (
 	webhookRequests metric.Int64Counter
 	jobsStarted     metric.Int64Counter
 	jobsCompleted   metric.Int64Counter
+	jobsTerminal    metric.Int64Counter
 	jobDuration     metric.Float64Histogram
-	stepsCompleted    metric.Int64Counter
-	stepDuration      metric.Float64Histogram
-	targetsCompleted  metric.Int64Counter
-	targetDuration    metric.Float64Histogram
-	lockWait          metric.Float64Histogram
-	activeJobsGauge   metric.Int64ObservableGauge
+	stepsCompleted  metric.Int64Counter
+	stepDuration    metric.Float64Histogram
+	targetsCompleted metric.Int64Counter
+	targetDuration  metric.Float64Histogram
+	lockWait        metric.Float64Histogram
+	activeJobsGauge metric.Int64ObservableGauge
 
 	activeJobs atomic.Int64
 )
@@ -42,7 +43,11 @@ func initMetrics() {
 		)
 		jobsCompleted, _ = meter.Int64Counter(
 			"zino_ci_jobs_completed",
-			metric.WithDescription("Deployment jobs completed by status."),
+			metric.WithDescription("Executed deployment jobs completed by status."),
+		)
+		jobsTerminal, _ = meter.Int64Counter(
+			"zino_ci_jobs_terminal",
+			metric.WithDescription("Jobs that ended without execution (rejected, no-op)."),
 		)
 		jobDuration, _ = meter.Float64Histogram(
 			"zino_ci_job_duration_seconds",
@@ -84,7 +89,7 @@ func initMetrics() {
 	})
 }
 
-func RecordWebhook(ctx context.Context, provider, repo, ref, result string) {
+func RecordWebhook(ctx context.Context, provider, repo, result string) {
 	initMetrics()
 	if webhookRequests == nil {
 		return
@@ -92,12 +97,11 @@ func RecordWebhook(ctx context.Context, provider, repo, ref, result string) {
 	webhookRequests.Add(ctx, 1, metric.WithAttributes(
 		attribute.String("provider", provider),
 		attribute.String("repo", repo),
-		attribute.String("ref", ref),
 		attribute.String("result", result),
 	))
 }
 
-func RecordJobStarted(ctx context.Context, repo, ref string, targets []string) {
+func RecordJobStarted(ctx context.Context, repo string, targets []string) {
 	initMetrics()
 	activeJobs.Add(1)
 	if jobsStarted == nil {
@@ -105,18 +109,16 @@ func RecordJobStarted(ctx context.Context, repo, ref string, targets []string) {
 	}
 	jobsStarted.Add(ctx, 1, metric.WithAttributes(
 		attribute.String("repo", repo),
-		attribute.String("ref", ref),
 		attribute.Int("target_count", len(targets)),
 	))
 }
 
-func RecordJobCompleted(ctx context.Context, repo, ref, status string, targets []string, startedAt time.Time) {
+func RecordJobCompleted(ctx context.Context, repo, status string, targets []string, startedAt time.Time) {
 	initMetrics()
 	activeJobs.Add(-1)
 
 	attrs := metric.WithAttributes(
 		attribute.String("repo", repo),
-		attribute.String("ref", ref),
 		attribute.String("status", status),
 		attribute.Int("target_count", len(targets)),
 	)
@@ -128,22 +130,22 @@ func RecordJobCompleted(ctx context.Context, repo, ref, status string, targets [
 	}
 }
 
-func RecordJobTerminal(ctx context.Context, repo, ref, status string, targets []string) {
+func RecordJobTerminal(ctx context.Context, repo, status string, targets []string) {
 	initMetrics()
-	if jobsCompleted == nil {
+	if jobsTerminal == nil {
 		return
 	}
-	jobsCompleted.Add(ctx, 1, metric.WithAttributes(
+	jobsTerminal.Add(ctx, 1, metric.WithAttributes(
 		attribute.String("repo", repo),
-		attribute.String("ref", ref),
 		attribute.String("status", status),
 		attribute.Int("target_count", len(targets)),
 	))
 }
 
-func RecordStepCompleted(ctx context.Context, scope, target, checkout, stepName, status string, startedAt, finishedAt time.Time) {
+func RecordStepCompleted(ctx context.Context, repo, scope, target, checkout, stepName, status string, startedAt, finishedAt time.Time) {
 	initMetrics()
 	attrList := []attribute.KeyValue{
+		attribute.String("repo", repo),
 		attribute.String("scope", scope),
 		attribute.String("step", stepName),
 		attribute.String("status", status),
@@ -163,11 +165,10 @@ func RecordStepCompleted(ctx context.Context, scope, target, checkout, stepName,
 	}
 }
 
-func RecordTargetCompleted(ctx context.Context, repo, ref, target, executor, status string, startedAt time.Time) {
+func RecordTargetCompleted(ctx context.Context, repo, target, executor, status string, startedAt time.Time) {
 	initMetrics()
 	attrs := metric.WithAttributes(
 		attribute.String("repo", repo),
-		attribute.String("ref", ref),
 		attribute.String("target", target),
 		attribute.String("executor", executor),
 		attribute.String("status", status),

@@ -263,7 +263,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (scope, step) (increase(zino_ci_steps_completed_total{status=\"failed\"}[30m]))",
+          "expr": "sum by (scope, step) (increase(zino_ci_steps_completed_total{status=\"failed\",repo=~\"$repo\"}[30m]))",
           "legendFormat": "{{scope}} / {{step}}"
         }
       ],
@@ -373,6 +373,30 @@
         "overrides": []
       },
       "options": {"legend": {"displayMode": "table", "placement": "bottom"}}
+    },
+    {
+      "id": 12,
+      "type": "logs",
+      "title": "Recent deployment failures",
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki_uid}"
+      },
+      "gridPos": {"h": 10, "w": 24, "x": 0, "y": 36},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{service=\"zino-ci\"} | json | message=~\"deployment_step_failed|deployment_job_failed|webhook_rejected|webhook_auth_failed|panic\" | repo=~\"$repo\""
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "wrapLogMessage": true,
+        "enableLogDetails": true,
+        "sortOrder": "Descending",
+        "dedupStrategy": "none"
+      }
     }
   ]
 }

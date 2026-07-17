@@ -39,6 +39,8 @@ type Plan struct {
 	RepoKey       string
 	RepoName      string
 	Ref           string
+	Before        string
+	After         string
 	ChangedPaths  []string
 	Targets       []string
 	Checkouts     []string
@@ -76,6 +78,8 @@ func PlanGiteaPush(cfg *config.Config, payload GiteaPushPayload) (Plan, error) {
 		RepoKey:       repoKey,
 		RepoName:      repoCfg.Name,
 		Ref:           ref,
+		Before:        payload.Before,
+		After:         payload.After,
 		ChangedPaths:  changedPaths,
 		Targets:       targets,
 		Checkouts:     checkouts,
