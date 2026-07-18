@@ -178,6 +178,86 @@ func TestEngineMarksJobFailedWhenCommandFails(t *testing.T) {
 	}
 }
 
+func TestEngineContinuesIndependentTargetsAfterFailure(t *testing.T) {
+	t.Setenv("ZINO_DEPLOY_TOKEN", "test-token")
+
+	runtimeCfg, err := config.LoadRuntime(filepath.Join("..", "..", "config.yml"))
+	if err != nil {
+		t.Fatalf("config.LoadRuntime() error = %v", err)
+	}
+	hooks := newZinoHubHookServer(t, runtimeCfg.Snapshot().Config)
+	defer hooks.Close()
+
+	store, err := jobs.NewStore(filepath.Join(t.TempDir(), "jobs.json"))
+	if err != nil {
+		t.Fatalf("jobs.NewStore() error = %v", err)
+	}
+
+	job, err := store.Create(jobs.Job{
+		Trigger:   "gitea-push",
+		Repo:      "ZinoHub",
+		Ref:       "main",
+		Status:    jobs.StatusPlanned,
+		Targets:   []string{"zinohub", "completed-download-script"},
+		Checkouts: []string{"zinohub-alpine", "zinohub-ubuntu"},
+	})
+	if err != nil {
+		t.Fatalf("store.Create() error = %v", err)
+	}
+
+	remote := &fakeRemote{
+		fail: map[string]error{
+			"service zinohub stop": errors.New("service failed"),
+		},
+	}
+	engine := NewEngine(runtimeCfg, store, remote)
+	engine.timeout = 2 * time.Minute
+
+	engine.run(job.ID, planner.Plan{
+		RepoKey:   "zinohub",
+		RepoName:  "ZinoHub",
+		Ref:       "main",
+		Targets:   []string{"zinohub", "completed-download-script"},
+		Checkouts: []string{"zinohub-alpine", "zinohub-ubuntu"},
+	}, runtimeCfg.Snapshot().Config)
+
+	got, ok := store.Get(job.ID)
+	if !ok {
+		t.Fatalf("job %q missing after run", job.ID)
+	}
+	if got.Status != jobs.StatusFailed {
+		t.Fatalf("unexpected status %q", got.Status)
+	}
+	if !strings.Contains(got.Message, "target zinohub:") {
+		t.Fatalf("expected zinohub failure in message, got %q", got.Message)
+	}
+
+	ranDownloadScript := false
+	succeededDownloadScript := false
+	for _, call := range remote.calls {
+		if call.command == "go build -o download-complete-hook ." {
+			ranDownloadScript = true
+		}
+	}
+	for _, step := range got.Steps {
+		if step.Scope == "completed-download-script" && step.Status == jobs.StepSucceeded {
+			succeededDownloadScript = true
+		}
+	}
+	if !ranDownloadScript {
+		t.Fatal("expected completed-download-script build to run after zinohub failure")
+	}
+	if !succeededDownloadScript {
+		t.Fatal("expected completed-download-script steps to succeed")
+	}
+	if hooks.disableCount != 1 {
+		t.Fatalf("disable hook calls = %d, want 1", hooks.disableCount)
+	}
+	if hooks.enableCount != 0 {
+		t.Fatalf("enable hook calls = %d, want 0", hooks.enableCount)
+	}
+}
+
 func TestEngineSkipsGitSyncForCheckoutWithoutSync(t *testing.T) {
 	t.Setenv("ZINO_DEPLOY_TOKEN", "test-token")
 

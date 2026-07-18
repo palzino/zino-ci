@@ -17,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 
 	"zino-ci/internal/config"
 	"zino-ci/internal/jobs"
@@ -197,24 +198,65 @@ func (e *Engine) runWithParent(parent context.Context, jobID string, plan planne
 }
 
 func (e *Engine) execute(ctx context.Context, jobID string, plan planner.Plan, cfg *config.Config) error {
+	var failures []targetFailure
+
 	for _, checkoutName := range plan.Checkouts {
 		checkout := cfg.Checkouts[checkoutName]
 		host := cfg.Hosts[checkout.Host]
+		targetNames := targetsForCheckout(cfg, plan.Targets, checkoutName)
 
 		unlockCheckout := e.acquireLock(ctx, "checkout:"+checkoutName, "checkout", checkoutName)
+
+		checkoutReady := true
+		var checkoutErr error
 		if checkout.RequiresSync() {
 			if err := e.syncCheckout(ctx, jobID, plan.RepoName, checkoutName, host, checkout.Cwd, plan.Ref); err != nil {
-				unlockCheckout()
-				return err
+				checkoutReady = false
+				checkoutErr = err
+				logger.Log.ErrorContext(ctx, "deployment_checkout_failed",
+					"module", "deploy",
+					"job_id", jobID,
+					"repo", plan.RepoName,
+					"checkout", checkoutName,
+					"error", err,
+				)
 			}
 		}
 
-		for _, targetName := range targetsForCheckout(cfg, plan.Targets, checkoutName) {
+		for _, targetName := range targetNames {
 			unlockTarget := e.acquireLock(ctx, "target:"+targetName, "target", targetName)
-			if err := e.executeTarget(ctx, jobID, plan.RepoName, plan.Ref, targetName, cfg); err != nil {
+			if !checkoutReady {
+				failures = append(failures, targetFailure{
+					Target:   targetName,
+					Checkout: checkoutName,
+					Reason:   fmt.Sprintf("skipped: checkout sync failed: %v", checkoutErr),
+				})
+				logger.Log.WarnContext(ctx, "deployment_target_skipped",
+					"module", "deploy",
+					"job_id", jobID,
+					"repo", plan.RepoName,
+					"target", targetName,
+					"checkout", checkoutName,
+					"reason", checkoutErr,
+				)
 				unlockTarget()
-				unlockCheckout()
-				return err
+				continue
+			}
+
+			if err := e.executeTarget(ctx, jobID, plan.RepoName, plan.Ref, targetName, cfg); err != nil {
+				failures = append(failures, targetFailure{
+					Target: targetName,
+					Reason: err.Error(),
+				})
+				logger.Log.ErrorContext(ctx, "deployment_target_failed",
+					"module", "deploy",
+					"job_id", jobID,
+					"repo", plan.RepoName,
+					"target", targetName,
+					"error", err,
+				)
+				unlockTarget()
+				continue
 			}
 			unlockTarget()
 		}
@@ -222,7 +264,43 @@ func (e *Engine) execute(ctx context.Context, jobID string, plan planner.Plan, c
 		unlockCheckout()
 	}
 
+	if len(failures) > 0 {
+		succeeded := len(plan.Targets) - len(failures)
+		if succeeded < 0 {
+			succeeded = 0
+		}
+		if span := trace.SpanFromContext(ctx); span.IsRecording() {
+			span.SetAttributes(
+				attribute.Int("job.failed_targets", len(failures)),
+				attribute.Int("job.succeeded_targets", succeeded),
+			)
+		}
+		return formatTargetFailures(failures)
+	}
+
 	return nil
+}
+
+type targetFailure struct {
+	Target   string
+	Checkout string
+	Reason   string
+}
+
+func formatTargetFailures(failures []targetFailure) error {
+	parts := make([]string, 0, len(failures))
+	for _, failure := range failures {
+		if failure.Target != "" {
+			parts = append(parts, fmt.Sprintf("target %s: %s", failure.Target, failure.Reason))
+			continue
+		}
+		if failure.Checkout != "" {
+			parts = append(parts, fmt.Sprintf("checkout %s: %s", failure.Checkout, failure.Reason))
+			continue
+		}
+		parts = append(parts, failure.Reason)
+	}
+	return fmt.Errorf("%d target(s) failed: %s", len(failures), strings.Join(parts, "; "))
 }
 
 func (e *Engine) syncCheckout(ctx context.Context, jobID, repo, checkoutName string, host config.Host, cwd, ref string) error {
