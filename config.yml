@@ -33,7 +33,7 @@ hosts:
     address: 192.168.0.33
     transport: ssh
     user: root
-    capabilities: [git, openrc, script]
+    capabilities: [git, openrc, script, docker-compose]
 
   ubuntu-qbit:
     address: 192.168.2.10
@@ -51,7 +51,7 @@ hosts:
     address: 192.168.0.243
     transport: ssh
     user: root
-    capabilities: [git, docker-compose]
+    capabilities: [git, docker-compose, openrc, script]
 
 repos:
   marketplays:
@@ -94,6 +94,18 @@ repos:
     allowed_refs:
       - main
 
+  zino-ci:
+    provider: github
+    name: zino-ci          # webhook repository.name must be exactly "zino-ci"
+    allowed_refs:
+      - main
+
+  zinobackups:
+    provider: gitea
+    name: zinobackups      # webhook repository.name must be exactly "zinobackups"
+    allowed_refs:
+      - main
+
 checkouts:
   marketplays-prod:
     repo: marketplays
@@ -132,6 +144,16 @@ checkouts:
     repo: obs
     host: obs-a
     cwd: /root/monitoring
+
+  zino-ci-prod:
+    repo: zino-ci
+    host: obs-a
+    cwd: /root/zino-ci
+
+  zinobackups-prod:
+    repo: zinobackups
+    host: alpine-zinohub
+    cwd: /root/zinobackups
 
 targets:
   marketplays:
@@ -292,6 +314,72 @@ targets:
       - loki
       - tempo
 
+  zino-ci-config:
+    checkout: zino-ci-prod
+    executor: openrc-build
+    service: zino-ci
+    workdir: /root/zino-ci
+    watch_paths:
+      - config.yml
+    build_steps:
+      - "true"
+    deploy_steps:
+      - sh script/reload-config.sh
+
+  zino-ci:
+    checkout: zino-ci-prod
+    executor: openrc-build
+    service: zino-ci
+    workdir: /root/zino-ci
+    watch_paths:
+      - cmd/**
+      - internal/**
+      - go.mod
+      - go.sum
+      - script/**
+    ignore_paths:
+      - "**/*.md"
+      - monitoring/**
+    build_steps:
+      - PATH=/usr/local/go/bin:$PATH go build -o temp ./cmd/server
+    deploy_steps:
+      - sh script/deploy-self.sh
+    post_wait_http:
+      - name: wait for zino-ci health
+        method: GET
+        url: http://127.0.0.1:8080/healthz
+        expected_status: 200
+        timeout_seconds: 120
+        interval_seconds: 2
+        request_timeout_seconds: 5
+
+  zinobackups:
+    checkout: zinobackups-prod
+    executor: docker-compose
+    workdir: /root/zinobackups
+    watch_paths:
+      - docker-compose.yml
+      - docker-compose.yaml
+      - .env.example
+      - config/**
+    ignore_paths:
+      - backups/**
+      - "**/*.dump"
+      - script/**
+      - db-backup-api/**
+      - "**/*.md"
+    steps:
+      - docker compose up -d postgres
+      - sh script/wait-postgres.sh
+    post_wait_http:
+      - name: wait for zinohub database health
+        method: GET
+        url: http://192.168.0.33:7042/health
+        expected_status: 200
+        timeout_seconds: 300
+        interval_seconds: 5
+        request_timeout_seconds: 10
+
 rollout_groups:
   zinohub-main:
     repo: zinohub
@@ -301,3 +389,16 @@ rollout_groups:
       - x-downloader-api
       - broker-api
       - completed-download-script
+
+  zino-ci-main:
+    repo: zino-ci
+    ref: main
+    targets:
+      - zino-ci-config
+      - zino-ci
+
+  zinobackups-main:
+    repo: zinobackups
+    ref: main
+    targets:
+      - zinobackups

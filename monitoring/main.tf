@@ -92,7 +92,7 @@ resource "grafana_rule_group" "zino_ci_service_levels" {
       }
 
       model = jsonencode({
-        expr          = "sum(rate(zino_ci_jobs_completed_total{status=\"failed\"}[1h])) / clamp_min(sum(rate(zino_ci_jobs_completed_total{status=~\"failed|succeeded\"}[1h])), 0.001)"
+        expr          = "(sum(rate(zino_ci_jobs_completed_total{status=\"failed\"}[1h])) or vector(0)) / clamp_min((sum(rate(zino_ci_jobs_completed_total{status=~\"failed|succeeded\"}[1h])) or vector(0)), 0.001)"
         instant       = true
         intervalMs    = 1000
         maxDataPoints = 43200
@@ -139,7 +139,7 @@ resource "grafana_rule_group" "zino_ci_service_levels" {
       })
     }
 
-    no_data_state  = "NoData"
+    no_data_state  = "OK"
     exec_err_state = "Error"
 
     annotations = {
@@ -153,7 +153,7 @@ resource "grafana_rule_group" "zino_ci_service_levels" {
     }
 
     notification_settings {
-      contact_point   = grafana_contact_point.zino_ci_email.name
+      contact_point   = "telegram"
       group_by        = ["alertname", "service"]
       group_wait      = "30s"
       group_interval  = "5m"
@@ -237,7 +237,7 @@ resource "grafana_rule_group" "zino_ci_service_levels" {
     }
 
     notification_settings {
-      contact_point   = grafana_contact_point.zino_ci_email.name
+      contact_point   = "telegram"
       group_by        = ["alertname", "service"]
       group_wait      = "30s"
       group_interval  = "5m"
