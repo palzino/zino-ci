@@ -45,11 +45,11 @@ func TestHealthReturnsServiceStatus(t *testing.T) {
 				t.Fatalf("json.Unmarshal() error = %v body=%s", err, rec.Body.String())
 			}
 
-			if payload["status"] != "ok" {
-				t.Fatalf("unexpected status %#v", payload["status"])
-			}
 			if payload["service"] != "zino-ci" {
 				t.Fatalf("unexpected service %#v", payload["service"])
+			}
+			if payload["status"] != "ok" {
+				t.Fatalf("unexpected status %#v", payload["status"])
 			}
 			if payload["version"] == "" {
 				t.Fatalf("expected version in payload %#v", payload)
