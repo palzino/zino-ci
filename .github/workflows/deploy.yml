@@ -7,11 +7,15 @@ on:
   pull_request:
     branches:
       - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' && github.ref_name == 'main'
+    if: github.event_name == 'push' && github.ref_name == 'main' || github.event_name == 'workflow_dispatch'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,7 +31,9 @@ jobs:
 
           ZERO_SHA="0000000000000000000000000000000000000000"
 
-          if [ -z "${BEFORE}" ] || [ "${BEFORE}" = "${ZERO_SHA}" ]; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            git show --pretty="" --name-only "${AFTER}" | sed '/^$/d' > changed.txt
+          elif [ -z "${BEFORE}" ] || [ "${BEFORE}" = "${ZERO_SHA}" ]; then
             git show --pretty="" --name-only "${AFTER}" | sed '/^$/d' > changed.txt
           else
             git diff --name-only "${BEFORE}" "${AFTER}" | sed '/^$/d' > changed.txt
@@ -45,7 +51,6 @@ jobs:
           echo "changed_count=$(wc -l < changed.txt | tr -d ' ')" >> "$GITHUB_OUTPUT"
           printf 'changed_json=%s\n' "$(cat changed.json)" >> "$GITHUB_OUTPUT"
 
-
       - name: Skip deploy when no paths changed
         if: steps.changed.outputs.changed_count == '0'
         run: echo "No changed paths found, skipping deploy trigger."
@@ -55,25 +60,32 @@ jobs:
         env:
           ZINO_DEPLOY_TOKEN: ${{ secrets.ZINO_DEPLOY_TOKEN }}
           CHANGED_JSON: ${{ steps.changed.outputs.changed_json }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_BEFORE: ${{ github.event.before }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           set -eu
+
+          payload="$(python3 - <<'PY'
+          import json
+          import os
+
+          changed = json.loads(os.environ["CHANGED_JSON"])
+          print(json.dumps({
+              "ref": os.environ["GITHUB_REF"],
+              "before": os.environ.get("GITHUB_BEFORE") or "0000000000000000000000000000000000000000",
+              "after": os.environ["GITHUB_SHA"],
+              "repository": {
+                  "name": "zino-ci",
+                  "full_name": os.environ["GITHUB_REPOSITORY"],
+              },
+              "commits": [{"modified": changed}],
+          }))
+          PY
+          )"
 
           curl -fsS -X POST https://marketplays.co.uk/webhooks/gitea \
             -H "Authorization: Bearer ${ZINO_DEPLOY_TOKEN}" \
             -H "Content-Type: application/json" \
-            -d @- <<JSON
-          {
-            "ref": "${{ github.ref }}",
-            "before": "${{ github.event.before }}",
-            "after": "${{ github.sha }}",
-            "repository": {
-              "name": "zino-ci",
-              "full_name": "${{ github.repository }}"
-            },
-            "commits": [
-              {
-                "modified": ${CHANGED_JSON}
-              }
-            ]
-          }
-          JSON
+            -d "${payload}"
