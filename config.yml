@@ -347,7 +347,7 @@ targets:
     post_wait_http:
       - name: wait for zino-ci health
         method: GET
-        url: http://127.0.0.1:8080/healthz
+        url: http://127.0.0.1:8080/health
         expected_status: 200
         timeout_seconds: 120
         interval_seconds: 2

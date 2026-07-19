@@ -28,6 +28,7 @@ type Server struct {
 	mux        *http.ServeMux
 	indexTmpl  *template.Template
 	detailTmpl *template.Template
+	startedAt  time.Time
 }
 
 type executor interface {
@@ -95,6 +96,7 @@ func NewServer(runtime *config.Runtime, jobStore *jobs.Store, exec executor) *Se
 		mux:        http.NewServeMux(),
 		indexTmpl:  template.Must(template.New("index").Funcs(funcs).Parse(indexTemplate)),
 		detailTmpl: template.Must(template.New("detail").Funcs(funcs).Parse(detailTemplate)),
+		startedAt:  time.Now().UTC(),
 	}
 
 	s.routes()
@@ -107,7 +109,8 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /", s.handleIndex)
-	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
+	s.mux.HandleFunc("GET /health", s.handleHealth)
+	s.mux.HandleFunc("GET /healthz", s.handleHealth)
 	s.mux.HandleFunc("GET /jobs/{id}", s.handleJobDetail)
 	s.mux.HandleFunc("GET /api/jobs", s.handleJobsAPI)
 	s.mux.HandleFunc("GET /api/jobs/{id}", s.handleJobAPI)
@@ -115,8 +118,18 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /webhooks/gitea", s.handleGiteaWebhook)
 }
 
-func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	snapshot := s.runtime.Snapshot()
+	uptime := time.Since(s.startedAt).Round(time.Second)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":           "ok",
+		"service":          snapshot.Config.Observability.ServiceName,
+		"version":          snapshot.Config.Observability.ServiceVersion,
+		"environment":      snapshot.Config.Observability.Environment,
+		"config_loaded_at": snapshot.LoadedAt.UTC(),
+		"uptime_seconds":   int(uptime.Seconds()),
+	})
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {

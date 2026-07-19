@@ -14,6 +14,56 @@ import (
 	"zino-ci/internal/jobs"
 )
 
+func TestHealthReturnsServiceStatus(t *testing.T) {
+	t.Setenv("ZINO_DEPLOY_TOKEN", "test-token")
+
+	runtimeCfg, err := config.LoadRuntime(filepath.Join("..", "..", "config.yml"))
+	if err != nil {
+		t.Fatalf("config.LoadRuntime() error = %v", err)
+	}
+
+	store, err := jobs.NewStore(filepath.Join(t.TempDir(), "jobs.json"))
+	if err != nil {
+		t.Fatalf("jobs.NewStore() error = %v", err)
+	}
+
+	server := NewServer(runtimeCfg, store, nil)
+
+	for _, path := range []string{"/health", "/healthz"} {
+		t.Run(path, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			rec := httptest.NewRecorder()
+
+			server.Handler().ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("unexpected status %d body=%s", rec.Code, rec.Body.String())
+			}
+
+			var payload map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+				t.Fatalf("json.Unmarshal() error = %v body=%s", err, rec.Body.String())
+			}
+
+			if payload["status"] != "ok" {
+				t.Fatalf("unexpected status %#v", payload["status"])
+			}
+			if payload["service"] != "zino-ci" {
+				t.Fatalf("unexpected service %#v", payload["service"])
+			}
+			if payload["version"] == "" {
+				t.Fatalf("expected version in payload %#v", payload)
+			}
+			if payload["config_loaded_at"] == "" {
+				t.Fatalf("expected config_loaded_at in payload %#v", payload)
+			}
+			if _, ok := payload["uptime_seconds"]; !ok {
+				t.Fatalf("expected uptime_seconds in payload %#v", payload)
+			}
+		})
+	}
+}
+
 func TestWebhookCreatesPlannedJob(t *testing.T) {
 	t.Setenv("ZINO_DEPLOY_TOKEN", "test-token")
 
