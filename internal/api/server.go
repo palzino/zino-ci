@@ -119,6 +119,7 @@ func (s *Server) routes() {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	// Unauthenticated liveness probe for deploy post-wait checks and agents.
 	snapshot := s.runtime.Snapshot()
 	uptime := time.Since(s.startedAt).Round(time.Second)
 

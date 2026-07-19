@@ -4,9 +4,6 @@ on:
   push:
     branches:
       - main
-  pull_request:
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:
@@ -15,7 +12,6 @@ permissions:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' && github.ref_name == 'main' || github.event_name == 'workflow_dispatch'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,7 +45,11 @@ jobs:
           PY
 
           echo "changed_count=$(wc -l < changed.txt | tr -d ' ')" >> "$GITHUB_OUTPUT"
-          printf 'changed_json=%s\n' "$(cat changed.json)" >> "$GITHUB_OUTPUT"
+          {
+            echo "changed_json<<EOF"
+            cat changed.json
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Skip deploy when no paths changed
         if: steps.changed.outputs.changed_count == '0'
@@ -66,6 +66,11 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           set -eu
+
+          if [ -z "${ZINO_DEPLOY_TOKEN}" ]; then
+            echo "Missing repository secret ZINO_DEPLOY_TOKEN"
+            exit 1
+          fi
 
           payload="$(python3 - <<'PY'
           import json
