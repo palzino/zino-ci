@@ -161,6 +161,8 @@ resource "grafana_rule_group" "zino_ci_service_levels" {
     }
   }
 
+  # Loki-based: Prometheus increase() misses the first failure on a newborn
+  # counter series (counter appears already at 1, then stays flat).
   rule {
     name      = "Any failed deployment in 15 minutes"
     condition = "C"
@@ -168,7 +170,7 @@ resource "grafana_rule_group" "zino_ci_service_levels" {
 
     data {
       ref_id         = "A"
-      datasource_uid = var.prometheus_datasource_uid
+      datasource_uid = var.loki_datasource_uid
 
       relative_time_range {
         from = 900
@@ -176,8 +178,8 @@ resource "grafana_rule_group" "zino_ci_service_levels" {
       }
 
       model = jsonencode({
-        expr          = "sum(increase(zino_ci_jobs_completed_total{status=\"failed\"}[15m]))"
-        instant       = true
+        expr          = "sum(count_over_time({service_name=\"zino-ci\"} |= \"deployment_job_failed\" [15m]))"
+        queryType     = "instant"
         intervalMs    = 1000
         maxDataPoints = 43200
         refId         = "A"

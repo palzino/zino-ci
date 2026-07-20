@@ -16,8 +16,10 @@ import (
 )
 
 type fakeRemote struct {
-	calls []remoteCall
-	fail  map[string]error
+	calls        []remoteCall
+	fail         map[string]error
+	failTimes    map[string]int
+	failAttempts map[string]int
 }
 
 type remoteCall struct {
@@ -33,11 +35,32 @@ func (f *fakeRemote) Run(ctx context.Context, host config.Host, workdir, command
 		command: command,
 	})
 
+	if f.failAttempts == nil {
+		f.failAttempts = map[string]int{}
+	}
+	f.failAttempts[command]++
+
+	if n, ok := f.failTimes[command]; ok && f.failAttempts[command] <= n {
+		return "failed output", errors.New("service failed")
+	}
 	if err, ok := f.fail[command]; ok {
 		return "failed output", err
 	}
 
 	return "ok", nil
+}
+
+func withZeroStopRecoverySleep(cfg *config.Config, targetName string) *config.Config {
+	cloned := *cfg
+	targets := make(map[string]config.Target, len(cfg.Targets))
+	for name, target := range cfg.Targets {
+		targets[name] = target
+	}
+	target := targets[targetName]
+	target.ServiceControl.StopRecovery.SleepSeconds = 0
+	targets[targetName] = target
+	cloned.Targets = targets
+	return &cloned
 }
 
 func TestEngineRunsOpenRCBuildJobToSuccess(t *testing.T) {
@@ -78,7 +101,7 @@ func TestEngineRunsOpenRCBuildJobToSuccess(t *testing.T) {
 		Targets:      []string{"zinohub"},
 		Checkouts:    []string{"zinohub-alpine"},
 		ChangedPaths: []string{"zinohub/main.go"},
-	}, runtimeCfg.Snapshot().Config)
+	}, withZeroStopRecoverySleep(runtimeCfg.Snapshot().Config, "zinohub"))
 
 	got, ok := store.Get(job.ID)
 	if !ok {
@@ -95,6 +118,79 @@ func TestEngineRunsOpenRCBuildJobToSuccess(t *testing.T) {
 	}
 	if hooks.disableCount != 1 {
 		t.Fatalf("disable hook calls = %d, want 1", hooks.disableCount)
+	}
+	if hooks.enableCount != 1 {
+		t.Fatalf("enable hook calls = %d, want 1", hooks.enableCount)
+	}
+}
+
+func TestEngineRecoversOpenRCStopFailure(t *testing.T) {
+	t.Setenv("ZINO_DEPLOY_TOKEN", "test-token")
+
+	runtimeCfg, err := config.LoadRuntime(filepath.Join("..", "..", "config.yml"))
+	if err != nil {
+		t.Fatalf("config.LoadRuntime() error = %v", err)
+	}
+	hooks := newZinoHubHookServer(t, runtimeCfg.Snapshot().Config)
+	defer hooks.Close()
+
+	store, err := jobs.NewStore(filepath.Join(t.TempDir(), "jobs.json"))
+	if err != nil {
+		t.Fatalf("jobs.NewStore() error = %v", err)
+	}
+
+	job, err := store.Create(jobs.Job{
+		Trigger:   "gitea-push",
+		Repo:      "ZinoHub",
+		Ref:       "main",
+		Status:    jobs.StatusPlanned,
+		Targets:   []string{"zinohub"},
+		Checkouts: []string{"zinohub-alpine"},
+	})
+	if err != nil {
+		t.Fatalf("store.Create() error = %v", err)
+	}
+
+	remote := &fakeRemote{
+		failTimes: map[string]int{
+			"service zinohub stop": 1,
+		},
+	}
+	engine := NewEngine(runtimeCfg, store, remote)
+	engine.timeout = 5 * time.Second
+
+	engine.run(job.ID, planner.Plan{
+		RepoKey:      "zinohub",
+		RepoName:     "ZinoHub",
+		Ref:          "main",
+		Targets:      []string{"zinohub"},
+		Checkouts:    []string{"zinohub-alpine"},
+		ChangedPaths: []string{"zinohub/main.go"},
+	}, withZeroStopRecoverySleep(runtimeCfg.Snapshot().Config, "zinohub"))
+
+	got, ok := store.Get(job.ID)
+	if !ok {
+		t.Fatalf("job %q missing after run", job.ID)
+	}
+	if got.Status != jobs.StatusSucceeded {
+		t.Fatalf("unexpected status %q message=%q", got.Status, got.Message)
+	}
+
+	var sawRestart bool
+	var stopCalls int
+	for _, call := range remote.calls {
+		switch call.command {
+		case "service zinohub stop":
+			stopCalls++
+		case "service zinohub restart":
+			sawRestart = true
+		}
+	}
+	if stopCalls < 2 {
+		t.Fatalf("expected stop to be retried, got %d stop calls", stopCalls)
+	}
+	if !sawRestart {
+		t.Fatal("expected restart during stop recovery")
 	}
 	if hooks.enableCount != 1 {
 		t.Fatalf("enable hook calls = %d, want 1", hooks.enableCount)
@@ -134,7 +230,7 @@ func TestEngineMarksJobFailedWhenCommandFails(t *testing.T) {
 		},
 	}
 	engine := NewEngine(runtimeCfg, store, remote)
-	engine.timeout = 2 * time.Second
+	engine.timeout = 5 * time.Second
 
 	engine.run(job.ID, planner.Plan{
 		RepoKey:      "zinohub",
@@ -143,7 +239,7 @@ func TestEngineMarksJobFailedWhenCommandFails(t *testing.T) {
 		Targets:      []string{"zinohub"},
 		Checkouts:    []string{"zinohub-alpine"},
 		ChangedPaths: []string{"zinohub/main.go"},
-	}, runtimeCfg.Snapshot().Config)
+	}, withZeroStopRecoverySleep(runtimeCfg.Snapshot().Config, "zinohub"))
 
 	got, ok := store.Get(job.ID)
 	if !ok {
@@ -219,7 +315,7 @@ func TestEngineContinuesIndependentTargetsAfterFailure(t *testing.T) {
 		Ref:       "main",
 		Targets:   []string{"zinohub", "completed-download-script"},
 		Checkouts: []string{"zinohub-alpine", "zinohub-ubuntu"},
-	}, runtimeCfg.Snapshot().Config)
+	}, withZeroStopRecoverySleep(runtimeCfg.Snapshot().Config, "zinohub"))
 
 	got, ok := store.Get(job.ID)
 	if !ok {

@@ -199,11 +199,19 @@ targets:
       - zinohub/deployment-procedure.md
     build_steps:
       - go build -o temp .
+    service_control:
+      stop: service zinohub stop
+      start: service zinohub start
+      stop_recovery:
+        enabled: true
+        # OpenRC/start-stop-daemon occasionally refuses the first stop;
+        # restart then stop again usually clears it.
+        restart: service zinohub restart
+        sleep_seconds: 3
+        max_attempts: 1
     deploy_steps:
-      - service zinohub stop
       - mv main main.backup
       - mv temp main
-      - service zinohub start
     pre_http:
       - name: disable download forwarding
         method: POST
@@ -246,11 +254,17 @@ targets:
       - stack/downloading/x-downloader-api/deployment-procedure.md
     build_steps:
       - go build -o temp .
+    service_control:
+      stop: service download-api-go stop
+      start: service download-api-go start
+      stop_recovery:
+        enabled: true
+        restart: service download-api-go restart
+        sleep_seconds: 3
+        max_attempts: 1
     deploy_steps:
-      - service download-api-go stop
       - mv main main.backup
       - mv temp main
-      - service download-api-go start
 
   broker-api:
     checkout: zinohub-ubuntu

@@ -97,15 +97,15 @@
       "type": "stat",
       "title": "Failed deployments",
       "datasource": {
-        "type": "prometheus",
-        "uid": "${prometheus_uid}"
+        "type": "loki",
+        "uid": "${loki_uid}"
       },
       "gridPos": {"h": 4, "w": 6, "x": 12, "y": 0},
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(increase(zino_ci_jobs_completed_total{status=\"failed\",repo=~\"$repo\"}[$__range]))",
-          "instant": true
+          "expr": "sum(count_over_time({service_name=\"zino-ci\"} |= \"deployment_job_failed\" | repo=~\"$repo\" [$__range]))",
+          "queryType": "instant"
         }
       ],
       "fieldConfig": {
@@ -220,6 +220,69 @@
       "options": {"legend": {"displayMode": "table", "placement": "bottom"}}
     },
     {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Service stop outcomes",
+      "description": "OpenRC stop recovery: outcome=recovered means first stop failed and restart-then-stop succeeded. Use a 60d range to count flake frequency.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus_uid}"
+      },
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 12},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (service, outcome) (increase(zino_ci_service_stops_total{repo=~\"$repo\"}[$__rate_interval]))",
+          "legendFormat": "{{service}} {{outcome}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 1,
+            "fillOpacity": 60,
+            "showPoints": "never",
+            "stacking": {"mode": "normal", "group": "A"}
+          }
+        },
+        "overrides": []
+      },
+      "options": {"legend": {"displayMode": "table", "placement": "bottom", "calcs": ["sum"]}}
+    },
+    {
+      "id": 14,
+      "type": "stat",
+      "title": "Stop recoveries in range",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus_uid}"
+      },
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 12},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(zino_ci_service_stops_total{outcome=\"recovered\",repo=~\"$repo\"}[$__range])) or vector(0)",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "orange", "value": 1}
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}}
+    },
+    {
       "id": 7,
       "type": "bargauge",
       "title": "Deployments by repo",
@@ -227,7 +290,7 @@
         "type": "prometheus",
         "uid": "${prometheus_uid}"
       },
-      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 12},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 20},
       "targets": [
         {
           "refId": "A",
@@ -259,7 +322,7 @@
         "type": "prometheus",
         "uid": "${prometheus_uid}"
       },
-      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 12},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 20},
       "targets": [
         {
           "refId": "A",
@@ -289,7 +352,7 @@
         "type": "prometheus",
         "uid": "${prometheus_uid}"
       },
-      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 20},
+      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 28},
       "targets": [
         {
           "refId": "A",
@@ -320,7 +383,7 @@
         "type": "prometheus",
         "uid": "${prometheus_uid}"
       },
-      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 28},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 36},
       "targets": [
         {
           "refId": "A",
@@ -351,7 +414,7 @@
         "type": "prometheus",
         "uid": "${prometheus_uid}"
       },
-      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 28},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 36},
       "targets": [
         {
           "refId": "A",
@@ -382,11 +445,11 @@
         "type": "loki",
         "uid": "${loki_uid}"
       },
-      "gridPos": {"h": 10, "w": 24, "x": 0, "y": 36},
+      "gridPos": {"h": 10, "w": 24, "x": 0, "y": 44},
       "targets": [
         {
           "refId": "A",
-          "expr": "{service=\"zino-ci\"} | json | message=~\"deployment_step_failed|deployment_job_failed|webhook_rejected|webhook_auth_failed|panic\" | repo=~\"$repo\""
+          "expr": "{service_name=\"zino-ci\"} | repo=~\"$repo\" |~ \"deployment_step_failed|deployment_job_failed|deployment_service_stop_recovery|deployment_service_stop_recovered|deployment_service_stop_recovery_failed|webhook_rejected|webhook_auth_failed|panic\""
         }
       ],
       "options": {

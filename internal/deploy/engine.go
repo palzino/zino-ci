@@ -383,9 +383,23 @@ func (e *Engine) executeTarget(ctx context.Context, jobID, repo, ref, targetName
 				return err
 			}
 		}
-		for _, command := range target.DeploySteps {
-			if _, err = e.runStep(ctx, jobID, repo, targetName, targetName, target.Checkout, "deploy", host, target.Workdir, command); err != nil {
+		if strings.TrimSpace(target.ServiceControl.Stop) != "" {
+			if err = e.runServiceStop(ctx, jobID, repo, targetName, target, host); err != nil {
 				return err
+			}
+			for _, command := range target.DeploySteps {
+				if _, err = e.runStep(ctx, jobID, repo, targetName, targetName, target.Checkout, "deploy", host, target.Workdir, command); err != nil {
+					return err
+				}
+			}
+			if _, err = e.runStep(ctx, jobID, repo, targetName, targetName, target.Checkout, "service start", host, target.Workdir, target.ServiceControl.Start); err != nil {
+				return err
+			}
+		} else {
+			for _, command := range target.DeploySteps {
+				if _, err = e.runStep(ctx, jobID, repo, targetName, targetName, target.Checkout, "deploy", host, target.Workdir, command); err != nil {
+					return err
+				}
 			}
 		}
 	case "systemd-build":
@@ -394,7 +408,7 @@ func (e *Engine) executeTarget(ctx context.Context, jobID, repo, ref, targetName
 				return err
 			}
 		}
-		if _, err = e.runStep(ctx, jobID, repo, targetName, targetName, target.Checkout, "service stop", host, target.Workdir, target.ServiceControl.Stop); err != nil {
+		if err = e.runServiceStop(ctx, jobID, repo, targetName, target, host); err != nil {
 			return err
 		}
 		for _, command := range target.DeploySteps {
@@ -682,6 +696,95 @@ func (e *Engine) checkHTTPWaitOnce(ctx context.Context, method, url string, expe
 		return output, false
 	}
 	return output, true
+}
+
+func (e *Engine) runServiceStop(ctx context.Context, jobID, repo, targetName string, target config.Target, host config.Host) error {
+	stopCmd := strings.TrimSpace(target.ServiceControl.Stop)
+	service := strings.TrimSpace(target.Service)
+	recovery := target.ServiceControl.StopRecovery
+
+	_, err := e.runStep(ctx, jobID, repo, targetName, targetName, target.Checkout, "service stop", host, target.Workdir, stopCmd)
+	if err == nil {
+		observability.RecordServiceStop(ctx, repo, targetName, service, "clean")
+		return nil
+	}
+
+	if !recovery.Enabled {
+		observability.RecordServiceStop(ctx, repo, targetName, service, "failed")
+		return err
+	}
+
+	maxAttempts := recovery.MaxAttempts
+	if maxAttempts <= 0 {
+		maxAttempts = 1
+	}
+	// SleepSeconds is defaulted in config; 0 is allowed (immediate retry / tests).
+	sleep := time.Duration(recovery.SleepSeconds) * time.Second
+	restartCmd := strings.TrimSpace(recovery.Restart)
+
+	firstErr := err
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		logger.Log.WarnContext(ctx, "deployment_service_stop_recovery",
+			"module", "deploy",
+			"job_id", jobID,
+			"repo", repo,
+			"target", targetName,
+			"service", service,
+			"attempt", attempt,
+			"max_attempts", maxAttempts,
+			"sleep_seconds", int(sleep.Seconds()),
+			"error", firstErr,
+		)
+
+		if _, restartErr := e.runStep(ctx, jobID, repo, targetName, targetName, target.Checkout, "service restart", host, target.Workdir, restartCmd); restartErr != nil {
+			logger.Log.WarnContext(ctx, "deployment_service_stop_recovery_restart_failed",
+				"module", "deploy",
+				"job_id", jobID,
+				"repo", repo,
+				"target", targetName,
+				"service", service,
+				"attempt", attempt,
+				"error", restartErr,
+			)
+		}
+
+		timer := time.NewTimer(sleep)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			observability.RecordServiceStop(ctx, repo, targetName, service, "failed")
+			return ctx.Err()
+		case <-timer.C:
+		}
+
+		_, err = e.runStep(ctx, jobID, repo, targetName, targetName, target.Checkout, "service stop", host, target.Workdir, stopCmd)
+		if err == nil {
+			observability.RecordServiceStop(ctx, repo, targetName, service, "recovered")
+			logger.Log.WarnContext(ctx, "deployment_service_stop_recovered",
+				"module", "deploy",
+				"job_id", jobID,
+				"repo", repo,
+				"target", targetName,
+				"service", service,
+				"attempt", attempt,
+				"first_error", firstErr,
+			)
+			return nil
+		}
+		firstErr = err
+	}
+
+	observability.RecordServiceStop(ctx, repo, targetName, service, "failed")
+	logger.Log.ErrorContext(ctx, "deployment_service_stop_recovery_failed",
+		"module", "deploy",
+		"job_id", jobID,
+		"repo", repo,
+		"target", targetName,
+		"service", service,
+		"attempts", maxAttempts,
+		"error", err,
+	)
+	return err
 }
 
 func (e *Engine) recordLocalStep(ctx context.Context, jobID, repo, scope, target, checkout, stepName, command string, status jobs.StepStatus, output string, startedAt, finishedAt time.Time) error {

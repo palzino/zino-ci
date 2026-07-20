@@ -24,6 +24,7 @@ var (
 	targetsCompleted metric.Int64Counter
 	targetDuration  metric.Float64Histogram
 	lockWait        metric.Float64Histogram
+	serviceStops    metric.Int64Counter
 	activeJobsGauge metric.Int64ObservableGauge
 
 	activeJobs atomic.Int64
@@ -76,6 +77,10 @@ func initMetrics() {
 			"zino_ci_deploy_lock_wait_seconds",
 			metric.WithUnit("s"),
 			metric.WithDescription("Time spent waiting to acquire deploy locks."),
+		)
+		serviceStops, _ = meter.Int64Counter(
+			"zino_ci_service_stops",
+			metric.WithDescription("Service stop outcomes (clean, recovered after OpenRC flake, or failed)."),
 		)
 		activeJobsGauge, _ = meter.Int64ObservableGauge(
 			"zino_ci_active_jobs",
@@ -189,5 +194,20 @@ func RecordLockWait(ctx context.Context, lockType, name string, wait time.Durati
 	lockWait.Record(ctx, wait.Seconds(), metric.WithAttributes(
 		attribute.String("lock_type", lockType),
 		attribute.String("name", name),
+	))
+}
+
+// RecordServiceStop records a service stop outcome.
+// outcome is one of: clean, recovered, failed.
+func RecordServiceStop(ctx context.Context, repo, target, service, outcome string) {
+	initMetrics()
+	if serviceStops == nil {
+		return
+	}
+	serviceStops.Add(ctx, 1, metric.WithAttributes(
+		attribute.String("repo", repo),
+		attribute.String("target", target),
+		attribute.String("service", service),
+		attribute.String("outcome", outcome),
 	))
 }

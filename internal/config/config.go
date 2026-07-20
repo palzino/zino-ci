@@ -102,8 +102,18 @@ type Target struct {
 }
 
 type ServiceControl struct {
-	Stop  string `yaml:"stop"`
-	Start string `yaml:"start"`
+	Stop         string       `yaml:"stop"`
+	Start        string       `yaml:"start"`
+	StopRecovery StopRecovery `yaml:"stop_recovery"`
+}
+
+// StopRecovery retries a failed service stop by restarting then stopping again.
+// Useful for flaky OpenRC/start-stop-daemon "process refused to stop" failures.
+type StopRecovery struct {
+	Enabled      bool   `yaml:"enabled"`
+	Restart      string `yaml:"restart"`
+	SleepSeconds int    `yaml:"sleep_seconds"`
+	MaxAttempts  int    `yaml:"max_attempts"`
 }
 
 type FileSync struct {
@@ -227,6 +237,27 @@ func (c *Config) applyDefaults() {
 		}
 		c.Checkouts[name] = checkout
 	}
+
+	for name, target := range c.Targets {
+		if !target.ServiceControl.StopRecovery.Enabled {
+			continue
+		}
+		if target.ServiceControl.StopRecovery.SleepSeconds <= 0 {
+			target.ServiceControl.StopRecovery.SleepSeconds = 3
+		}
+		if target.ServiceControl.StopRecovery.MaxAttempts <= 0 {
+			target.ServiceControl.StopRecovery.MaxAttempts = 1
+		}
+		if strings.TrimSpace(target.ServiceControl.StopRecovery.Restart) == "" && strings.TrimSpace(target.Service) != "" {
+			switch target.Executor {
+			case "openrc-build":
+				target.ServiceControl.StopRecovery.Restart = "service " + strings.TrimSpace(target.Service) + " restart"
+			case "systemd-build":
+				target.ServiceControl.StopRecovery.Restart = "systemctl restart " + strings.TrimSpace(target.Service)
+			}
+		}
+		c.Targets[name] = target
+	}
 }
 
 func (c *Config) Validate() error {
@@ -326,14 +357,10 @@ func (c *Config) Validate() error {
 			}
 		case "openrc-build":
 			problems = append(problems, validateBuildTarget(name, target, "openrc-build")...)
+			problems = append(problems, validateServiceControl(name, target, false)...)
 		case "systemd-build":
 			problems = append(problems, validateBuildTarget(name, target, "systemd-build")...)
-			if strings.TrimSpace(target.ServiceControl.Stop) == "" {
-				problems = append(problems, fmt.Sprintf("targets.%s.service_control.stop is required for systemd-build", name))
-			}
-			if strings.TrimSpace(target.ServiceControl.Start) == "" {
-				problems = append(problems, fmt.Sprintf("targets.%s.service_control.start is required for systemd-build", name))
-			}
+			problems = append(problems, validateServiceControl(name, target, true)...)
 		case "git-compose":
 			if strings.TrimSpace(target.ComposeFile) == "" {
 				problems = append(problems, fmt.Sprintf("targets.%s.compose_file is required for git-compose", name))
@@ -423,6 +450,37 @@ func validateBuildTarget(name string, target Target, executor string) []string {
 	}
 	if len(target.DeploySteps) == 0 {
 		problems = append(problems, fmt.Sprintf("targets.%s.deploy_steps must not be empty for %s", name, executor))
+	}
+
+	return problems
+}
+
+func validateServiceControl(name string, target Target, required bool) []string {
+	var problems []string
+
+	hasStop := strings.TrimSpace(target.ServiceControl.Stop) != ""
+	hasStart := strings.TrimSpace(target.ServiceControl.Start) != ""
+	recovery := target.ServiceControl.StopRecovery
+
+	if required || hasStop || hasStart || recovery.Enabled {
+		if !hasStop {
+			problems = append(problems, fmt.Sprintf("targets.%s.service_control.stop is required", name))
+		}
+		if !hasStart {
+			problems = append(problems, fmt.Sprintf("targets.%s.service_control.start is required", name))
+		}
+	}
+
+	if recovery.Enabled {
+		if strings.TrimSpace(recovery.Restart) == "" {
+			problems = append(problems, fmt.Sprintf("targets.%s.service_control.stop_recovery.restart is required when stop_recovery.enabled is true", name))
+		}
+		if recovery.SleepSeconds < 0 {
+			problems = append(problems, fmt.Sprintf("targets.%s.service_control.stop_recovery.sleep_seconds must be >= 0", name))
+		}
+		if recovery.MaxAttempts < 0 {
+			problems = append(problems, fmt.Sprintf("targets.%s.service_control.stop_recovery.max_attempts must be >= 0", name))
+		}
 	}
 
 	return problems

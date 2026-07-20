@@ -23,6 +23,17 @@ func TestLoadCurrentConfig(t *testing.T) {
 	if got := cfg.Checkouts["marketplays-prod"].SyncMode; got != "none" {
 		t.Fatalf("unexpected marketplays-prod sync_mode %q", got)
 	}
+
+	zinohub := cfg.Targets["zinohub"]
+	if !zinohub.ServiceControl.StopRecovery.Enabled {
+		t.Fatal("expected zinohub stop_recovery.enabled")
+	}
+	if got := zinohub.ServiceControl.StopRecovery.Restart; got != "service zinohub restart" {
+		t.Fatalf("unexpected zinohub stop_recovery.restart %q", got)
+	}
+	if zinohub.ServiceControl.StopRecovery.SleepSeconds != 3 {
+		t.Fatalf("unexpected zinohub stop_recovery.sleep_seconds %d", zinohub.ServiceControl.StopRecovery.SleepSeconds)
+	}
 }
 
 func TestWebhookTokenMatchesSupportsBearerPrefix(t *testing.T) {
