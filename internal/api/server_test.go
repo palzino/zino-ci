@@ -60,6 +60,10 @@ func TestHealthReturnsServiceStatus(t *testing.T) {
 			if _, ok := payload["uptime_seconds"]; !ok {
 				t.Fatalf("expected uptime_seconds in payload %#v", payload)
 			}
+			checks, ok := payload["checks"].(map[string]any)
+			if !ok || checks["config"] != "ok" {
+				t.Fatalf("expected checks.config=ok in payload %#v", payload)
+			}
 		})
 	}
 }

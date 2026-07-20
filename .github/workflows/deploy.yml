@@ -45,6 +45,7 @@ jobs:
           echo "changed_count=$(wc -l < changed.txt | tr -d ' ')" >> "$GITHUB_OUTPUT"
           printf 'changed_json=%s\n' "$(cat changed.json)" >> "$GITHUB_OUTPUT"
 
+
       - name: Skip deploy when no paths changed
         if: steps.changed.outputs.changed_count == '0'
         run: echo "No changed paths found, skipping deploy trigger."

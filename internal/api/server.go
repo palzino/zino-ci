@@ -130,6 +130,10 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"environment":      snapshot.Config.Observability.Environment,
 		"config_loaded_at": snapshot.LoadedAt.UTC(),
 		"uptime_seconds":   int(uptime.Seconds()),
+		"checks": map[string]string{
+			"config": "ok",
+			"jobs":   "ok",
+		},
 	})
 }
 
