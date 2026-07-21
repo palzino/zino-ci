@@ -37,3 +37,7 @@ service-file
 # .idea/
 # .vscode/
 .terraform/
+.terraformrc
+*.tfstate
+*.tfstate.*
+monitoring/tfplan

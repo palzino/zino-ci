@@ -1,4 +1,9 @@
 terraform {
+  backend "http" {
+    lock_method   = "POST"
+    unlock_method = "DELETE"
+  }
+
   required_providers {
     grafana = {
       source  = "grafana/grafana"
@@ -15,14 +20,14 @@ provider "grafana" {
 }
 
 variable "grafana_url" {
-  type    = string
-  default = "https://monitoring.palvir.dev"
+  description = "Grafana instance URL"
+  type        = string
 }
 
 variable "grafana_auth" {
-  type      = string
-  sensitive = true
-  default   = "glsa_AEF8OsbIzwY94FeUQHDpKr6gwGXXjKYO_aea65792"
+  description = "Grafana API token or basic auth credentials"
+  type        = string
+  sensitive   = true
 }
 
 variable "prometheus_datasource_uid" {

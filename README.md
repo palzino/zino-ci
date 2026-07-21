@@ -581,7 +581,7 @@ obs:
 
 Job API responses and `/jobs/{id}` include a `trace_id` field parsed from the stored traceparent for Tempo/Loki drill-down.
 
-Grafana dashboard and alert rules live under `monitoring/` (Terraform). Apply with your Grafana credentials when the monitoring stack changes.
+Grafana dashboard and alert rules live under `monitoring/` (Terraform). PRs plan; pushes to `main` apply via `.github/workflows/monitoring.yml` (HTTP backend, same pattern as obs).
 
 ### Debugging workflow
 
