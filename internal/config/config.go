@@ -86,6 +86,7 @@ type Target struct {
 	Workdir           string         `yaml:"workdir"`
 	WatchPaths        []string       `yaml:"watch_paths"`
 	IgnorePaths       []string       `yaml:"ignore_paths"`
+	AllowedRefs       []string       `yaml:"allowed_refs"`
 	Steps             []string       `yaml:"steps"`
 	BuildSteps        []string       `yaml:"build_steps"`
 	DeploySteps       []string       `yaml:"deploy_steps"`
