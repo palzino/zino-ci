@@ -65,7 +65,7 @@ func PlanGiteaPush(cfg *config.Config, payload GiteaPushPayload) (Plan, error) {
 
 	changedPaths := ChangedPaths(payload)
 
-	targets := matchedTargets(cfg, repoKey, changedPaths)
+	targets := matchedTargets(cfg, repoKey, ref, changedPaths)
 	checkouts := uniqueCheckouts(cfg, targets)
 	groups := matchedRolloutGroups(cfg, repoKey, ref, targets)
 
@@ -141,12 +141,15 @@ func findRepo(cfg *config.Config, repoName string) (string, config.Repo, bool) {
 	return "", config.Repo{}, false
 }
 
-func matchedTargets(cfg *config.Config, repoKey string, changedPaths []string) []string {
+func matchedTargets(cfg *config.Config, repoKey, ref string, changedPaths []string) []string {
 	var matches []string
 
 	for name, target := range cfg.Targets {
 		checkout := cfg.Checkouts[target.Checkout]
 		if checkout.Repo != repoKey {
+			continue
+		}
+		if len(target.AllowedRefs) > 0 && !matchesRef(target.AllowedRefs, ref) {
 			continue
 		}
 

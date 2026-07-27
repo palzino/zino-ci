@@ -41,6 +41,12 @@ hosts:
     user: nino
     capabilities: [git, systemd, script]
 
+  ubuntu-qbit-dev:
+    address: 192.168.2.11
+    transport: ssh
+    user: nino
+    capabilities: [git, systemd, script]
+
   nginx:
     address: 192.168.1.246
     transport: ssh
@@ -72,6 +78,7 @@ repos:
     name: ZinoHub
     allowed_refs:
       - main
+      - dev
 
   nginx-config:
     provider: gitea
@@ -134,6 +141,11 @@ checkouts:
     host: ubuntu-qbit
     cwd: /home/nino/ZinoHub
 
+  zinohub-ubuntu-dev:
+    repo: zinohub
+    host: ubuntu-qbit-dev
+    cwd: /home/nino/ZinoHub
+
   nginx-proxy:
     repo: nginx-config
     host: nginx
@@ -191,6 +203,8 @@ targets:
     executor: openrc-build
     service: zinohub
     workdir: /root/zinohub/zinohub
+    allowed_refs:
+      - main
     watch_paths:
       - zinohub/**
     ignore_paths:
@@ -246,6 +260,8 @@ targets:
     executor: openrc-build
     service: download-api-go
     workdir: /root/zinohub/stack/downloading/x-downloader-api
+    allowed_refs:
+      - main
     watch_paths:
       - stack/downloading/x-downloader-api/**
     ignore_paths:
@@ -270,6 +286,30 @@ targets:
     executor: systemd-build
     service: broker.service
     workdir: /home/nino/ZinoHub/stack/downloading/download-webhook-api
+    allowed_refs:
+      - main
+    watch_paths:
+      - stack/downloading/download-webhook-api/**
+    ignore_paths:
+      - stack/downloading/download-webhook-api/deployment-procecdure.md
+      - stack/downloading/download-webhook-api/deployment-procedure.md
+      - stack/downloading/download-webhook-api/webhook-api.service.example
+    build_steps:
+      - go build -o temp .
+    deploy_steps:
+      - mv /home/nino/downloading/download-webhook-api download-webhook-api.backup
+      - mv temp /home/nino/downloading/download-webhook-api
+    service_control:
+      stop: sudo systemctl stop broker.service
+      start: sudo systemctl start broker.service
+
+  broker-api-dev:
+    checkout: zinohub-ubuntu-dev
+    executor: systemd-build
+    service: broker.service
+    workdir: /home/nino/ZinoHub/stack/downloading/download-webhook-api
+    allowed_refs:
+      - dev
     watch_paths:
       - stack/downloading/download-webhook-api/**
     ignore_paths:
@@ -289,6 +329,26 @@ targets:
     checkout: zinohub-ubuntu
     executor: build-sync
     workdir: /home/nino/ZinoHub/stack/downloading/on-complete-script
+    allowed_refs:
+      - main
+    watch_paths:
+      - stack/downloading/on-complete-script/**
+    ignore_paths:
+      - stack/downloading/on-complete-script/deployment-procecdure.md
+      - stack/downloading/on-complete-script/deployment-procedure.md
+    build_steps:
+      - go build -o download-complete-hook .
+    files:
+      - source: download-complete-hook
+        destination: /home/nino/download-complete-hook
+        mode: a+x
+
+  completed-download-script-dev:
+    checkout: zinohub-ubuntu-dev
+    executor: build-sync
+    workdir: /home/nino/ZinoHub/stack/downloading/on-complete-script
+    allowed_refs:
+      - dev
     watch_paths:
       - stack/downloading/on-complete-script/**
     ignore_paths:
@@ -402,6 +462,13 @@ rollout_groups:
       - x-downloader-api
       - broker-api
       - completed-download-script
+
+  zinohub-dev:
+    repo: zinohub
+    ref: dev
+    targets:
+      - broker-api-dev
+      - completed-download-script-dev
 
   zino-ci-main:
     repo: zino-ci
