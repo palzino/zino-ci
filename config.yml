@@ -79,6 +79,7 @@ repos:
     allowed_refs:
       - main
       - dev
+      - uat
 
   nginx-config:
     provider: gitea
@@ -112,6 +113,12 @@ repos:
     allowed_refs:
       - main
 
+  zino-downloader:
+    provider: gitea
+    name: zino-downloader  # webhook repository.name must be exactly "zino-downloader"
+    allowed_refs:
+      - dev-release
+
 checkouts:
   marketplays-prod:
     repo: marketplays
@@ -135,6 +142,11 @@ checkouts:
     repo: zinohub
     host: alpine-zinohub
     cwd: /root/zinohub
+
+  zinohub-alpine-uat:
+    repo: zinohub
+    host: alpine-zinohub
+    cwd: /root/uat/ZinoHub
 
   zinohub-ubuntu:
     repo: zinohub
@@ -165,6 +177,11 @@ checkouts:
     repo: zinobackups
     host: alpine-zinohub
     cwd: /root/zinobackups
+
+  zino-downloader-dev:
+    repo: zino-downloader
+    host: ubuntu-qbit-dev
+    cwd: /home/nino/zino-downloader
 
 targets:
   marketplays:
@@ -255,6 +272,32 @@ targets:
         expected_status: 200
         timeout_seconds: 10
 
+  zinohub-uat:
+    checkout: zinohub-alpine-uat
+    executor: openrc-build
+    service: zinohub-uat
+    workdir: /root/uat/ZinoHub/zinohub
+    allowed_refs:
+      - uat
+    watch_paths:
+      - zinohub/**
+    ignore_paths:
+      - zinohub/deployment-procecdure.md
+      - zinohub/deployment-procedure.md
+    build_steps:
+      - go build -o temp .
+    service_control:
+      stop: service zinohub-uat stop
+      start: service zinohub-uat start
+      stop_recovery:
+        enabled: true
+        restart: service zinohub-uat restart
+        sleep_seconds: 3
+        max_attempts: 1
+    deploy_steps:
+      - mv main main.backup
+      - mv temp main
+
   x-downloader-api:
     checkout: zinohub-alpine
     executor: openrc-build
@@ -302,6 +345,28 @@ targets:
     service_control:
       stop: sudo systemctl stop broker.service
       start: sudo systemctl start broker.service
+
+  broker-api-uat:
+    checkout: zinohub-ubuntu
+    executor: systemd-build
+    service: broker-uat.service
+    workdir: /home/nino/ZinoHub/stack/downloading/download-webhook-api
+    allowed_refs:
+      - uat
+    watch_paths:
+      - stack/downloading/download-webhook-api/**
+    ignore_paths:
+      - stack/downloading/download-webhook-api/deployment-procecdure.md
+      - stack/downloading/download-webhook-api/deployment-procedure.md
+      - stack/downloading/download-webhook-api/webhook-api.service.example
+    build_steps:
+      - go build -o temp .
+    deploy_steps:
+      - mv /home/nino/downloading/download-webhook-api-uat download-webhook-api-uat.backup
+      - mv temp /home/nino/downloading/download-webhook-api-uat
+    service_control:
+      stop: sudo systemctl stop broker-uat.service
+      start: sudo systemctl start broker-uat.service
 
   broker-api-dev:
     checkout: zinohub-ubuntu-dev
@@ -360,6 +425,39 @@ targets:
       - source: download-complete-hook
         destination: /home/nino/download-complete-hook
         mode: a+x
+
+  zino-downloader-dev:
+    checkout: zino-downloader-dev
+    executor: systemd-build
+    service: zino-server.service
+    workdir: /home/nino/zino-downloader
+    allowed_refs:
+      - dev-release
+    watch_paths:
+      - cmd/**
+      - internal/**
+      - go.mod
+      - go.sum
+    ignore_paths:
+      - "**/*.md"
+      - deploy/**
+      - testdata/**
+    build_steps:
+      - go build -o zino-server ./cmd/zino-server
+      - go build -o zino-ctl ./cmd/zino-ctl
+    deploy_steps:
+      - sudo install -m 0755 zino-server zino-ctl /usr/local/bin/
+    service_control:
+      stop: sudo systemctl stop zino-server.service
+      start: sudo systemctl start zino-server.service
+    post_wait_http:
+      - name: wait for zino-server health
+        method: GET
+        url: http://192.168.2.11:8092/healthz
+        expected_status: 200
+        timeout_seconds: 120
+        interval_seconds: 2
+        request_timeout_seconds: 5
 
   nginx-reload:
     checkout: nginx-proxy
@@ -470,6 +568,13 @@ rollout_groups:
       - broker-api-dev
       - completed-download-script-dev
 
+  zinohub-uat:
+    repo: zinohub
+    ref: uat
+    targets:
+      - zinohub-uat
+      - broker-api-uat
+
   zino-ci-main:
     repo: zino-ci
     ref: main
@@ -482,3 +587,9 @@ rollout_groups:
     ref: main
     targets:
       - zinobackups
+
+  zino-downloader-dev:
+    repo: zino-downloader
+    ref: dev-release
+    targets:
+      - zino-downloader-dev

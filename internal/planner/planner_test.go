@@ -238,4 +238,100 @@ func TestPlanGiteaPushRoutesBrokerAPIByRef(t *testing.T) {
 	if len(devPlan.RolloutGroups) != 1 || devPlan.RolloutGroups[0] != "zinohub-dev" {
 		t.Fatalf("unexpected dev rollout groups: %#v", devPlan.RolloutGroups)
 	}
+
+	uatPlan, err := PlanGiteaPush(cfg, GiteaPushPayload{
+		Ref: "refs/heads/uat",
+		Repository: GiteaRepository{
+			Name: "ZinoHub",
+		},
+		Commits: []GiteaCommit{
+			{Modified: []string{"stack/downloading/download-webhook-api/main.go"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlanGiteaPush(uat) error = %v", err)
+	}
+	if len(uatPlan.Targets) != 1 || uatPlan.Targets[0] != "broker-api-uat" {
+		t.Fatalf("unexpected uat targets: %#v", uatPlan.Targets)
+	}
+	if len(uatPlan.Checkouts) != 1 || uatPlan.Checkouts[0] != "zinohub-ubuntu" {
+		t.Fatalf("unexpected uat checkouts: %#v", uatPlan.Checkouts)
+	}
+	if len(uatPlan.RolloutGroups) != 1 || uatPlan.RolloutGroups[0] != "zinohub-uat" {
+		t.Fatalf("unexpected uat rollout groups: %#v", uatPlan.RolloutGroups)
+	}
+}
+
+func TestPlanGiteaPushRoutesZinohubByRef(t *testing.T) {
+	cfg, err := config.Load(filepath.Join("..", "..", "config.yml"))
+	if err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+
+	mainPlan, err := PlanGiteaPush(cfg, GiteaPushPayload{
+		Ref: "refs/heads/main",
+		Repository: GiteaRepository{
+			Name: "ZinoHub",
+		},
+		Commits: []GiteaCommit{
+			{Modified: []string{"zinohub/main.go"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlanGiteaPush(main) error = %v", err)
+	}
+	if len(mainPlan.Targets) != 1 || mainPlan.Targets[0] != "zinohub" {
+		t.Fatalf("unexpected main targets: %#v", mainPlan.Targets)
+	}
+
+	uatPlan, err := PlanGiteaPush(cfg, GiteaPushPayload{
+		Ref: "refs/heads/uat",
+		Repository: GiteaRepository{
+			Name: "ZinoHub",
+		},
+		Commits: []GiteaCommit{
+			{Modified: []string{"zinohub/main.go"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlanGiteaPush(uat) error = %v", err)
+	}
+	if len(uatPlan.Targets) != 1 || uatPlan.Targets[0] != "zinohub-uat" {
+		t.Fatalf("unexpected uat targets: %#v", uatPlan.Targets)
+	}
+	if len(uatPlan.Checkouts) != 1 || uatPlan.Checkouts[0] != "zinohub-alpine-uat" {
+		t.Fatalf("unexpected uat checkouts: %#v", uatPlan.Checkouts)
+	}
+	if len(uatPlan.RolloutGroups) != 1 || uatPlan.RolloutGroups[0] != "zinohub-uat" {
+		t.Fatalf("unexpected uat rollout groups: %#v", uatPlan.RolloutGroups)
+	}
+}
+
+func TestPlanGiteaPushRoutesZinoDownloaderDevRelease(t *testing.T) {
+	cfg, err := config.Load(filepath.Join("..", "..", "config.yml"))
+	if err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+
+	plan, err := PlanGiteaPush(cfg, GiteaPushPayload{
+		Ref: "refs/heads/dev-release",
+		Repository: GiteaRepository{
+			Name: "zino-downloader",
+		},
+		Commits: []GiteaCommit{
+			{Modified: []string{"cmd/zino-server/main.go"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlanGiteaPush() error = %v", err)
+	}
+	if len(plan.Targets) != 1 || plan.Targets[0] != "zino-downloader-dev" {
+		t.Fatalf("unexpected targets: %#v", plan.Targets)
+	}
+	if len(plan.Checkouts) != 1 || plan.Checkouts[0] != "zino-downloader-dev" {
+		t.Fatalf("unexpected checkouts: %#v", plan.Checkouts)
+	}
+	if len(plan.RolloutGroups) != 1 || plan.RolloutGroups[0] != "zino-downloader-dev" {
+		t.Fatalf("unexpected rollout groups: %#v", plan.RolloutGroups)
+	}
 }
