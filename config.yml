@@ -148,6 +148,11 @@ checkouts:
     host: alpine-zinohub
     cwd: /root/uat/ZinoHub
 
+  zinohub-alpine-dev:
+    repo: zinohub
+    host: alpine-zinohub
+    cwd: /root/dev/ZinoHub
+
   zinohub-ubuntu:
     repo: zinohub
     host: ubuntu-qbit
@@ -297,6 +302,61 @@ targets:
     deploy_steps:
       - mv main main.backup
       - mv temp main
+
+  zinohub-dev:
+    checkout: zinohub-alpine-dev
+    executor: openrc-build
+    service: zinohub-dev
+    workdir: /root/dev/ZinoHub/zinohub
+    allowed_refs:
+      - dev
+    watch_paths:
+      - zinohub/**
+    ignore_paths:
+      - zinohub/deployment-procecdure.md
+      - zinohub/deployment-procedure.md
+    build_steps:
+      - go build -o temp .
+    service_control:
+      stop: service zinohub-dev stop
+      start: service zinohub-dev start
+      stop_recovery:
+        enabled: true
+        restart: service zinohub-dev restart
+        sleep_seconds: 3
+        max_attempts: 1
+    deploy_steps:
+      - mv main main.backup
+      - mv temp main
+    pre_http:
+      - name: disable download forwarding
+        method: POST
+        url: http://192.168.2.11:8081/forwarding/disable
+        expected_status: 200
+        timeout_seconds: 10
+    pre_wait_http:
+      - name: wait for zinohub deployment status
+        method: GET
+        url: http://192.168.0.33:6969/deployment/status
+        expected_status: 200
+        expect_json_bool: safe_to_stop
+        timeout_seconds: 1800
+        interval_seconds: 15
+        request_timeout_seconds: 10
+    post_wait_http:
+      - name: wait for zinohub health
+        method: GET
+        url: http://192.168.0.33:6969/health
+        expected_status: 200
+        timeout_seconds: 300
+        interval_seconds: 5
+        request_timeout_seconds: 10
+    post_http:
+      - name: enable download forwarding
+        method: POST
+        url: http://192.168.2.11:8081/forwarding/enable
+        expected_status: 200
+        timeout_seconds: 10
 
   x-downloader-api:
     checkout: zinohub-alpine
@@ -565,6 +625,7 @@ rollout_groups:
     repo: zinohub
     ref: dev
     targets:
+      - zinohub-dev
       - broker-api-dev
       - completed-download-script-dev
 

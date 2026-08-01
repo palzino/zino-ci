@@ -305,6 +305,28 @@ func TestPlanGiteaPushRoutesZinohubByRef(t *testing.T) {
 	if len(uatPlan.RolloutGroups) != 1 || uatPlan.RolloutGroups[0] != "zinohub-uat" {
 		t.Fatalf("unexpected uat rollout groups: %#v", uatPlan.RolloutGroups)
 	}
+
+	devPlan, err := PlanGiteaPush(cfg, GiteaPushPayload{
+		Ref: "refs/heads/dev",
+		Repository: GiteaRepository{
+			Name: "ZinoHub",
+		},
+		Commits: []GiteaCommit{
+			{Modified: []string{"zinohub/main.go"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlanGiteaPush(dev) error = %v", err)
+	}
+	if len(devPlan.Targets) != 1 || devPlan.Targets[0] != "zinohub-dev" {
+		t.Fatalf("unexpected dev targets: %#v", devPlan.Targets)
+	}
+	if len(devPlan.Checkouts) != 1 || devPlan.Checkouts[0] != "zinohub-alpine-dev" {
+		t.Fatalf("unexpected dev checkouts: %#v", devPlan.Checkouts)
+	}
+	if len(devPlan.RolloutGroups) != 1 || devPlan.RolloutGroups[0] != "zinohub-dev" {
+		t.Fatalf("unexpected dev rollout groups: %#v", devPlan.RolloutGroups)
+	}
 }
 
 func TestPlanGiteaPushRoutesZinoDownloaderDevRelease(t *testing.T) {
