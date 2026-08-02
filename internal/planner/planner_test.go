@@ -386,3 +386,32 @@ func TestPlanGiteaPushRoutesZinoDownloaderUATRelease(t *testing.T) {
 		t.Fatalf("unexpected rollout groups: %#v", plan.RolloutGroups)
 	}
 }
+
+func TestPlanGiteaPushRoutesZinoDownloaderMainRelease(t *testing.T) {
+	cfg, err := config.Load(filepath.Join("..", "..", "config.yml"))
+	if err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+
+	plan, err := PlanGiteaPush(cfg, GiteaPushPayload{
+		Ref: "refs/heads/main-release",
+		Repository: GiteaRepository{
+			Name: "zino-downloader",
+		},
+		Commits: []GiteaCommit{
+			{Modified: []string{"cmd/zino-server/main.go"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlanGiteaPush() error = %v", err)
+	}
+	if len(plan.Targets) != 1 || plan.Targets[0] != "main-release" {
+		t.Fatalf("unexpected targets: %#v", plan.Targets)
+	}
+	if len(plan.Checkouts) != 1 || plan.Checkouts[0] != "zino-downloader-main" {
+		t.Fatalf("unexpected checkouts: %#v", plan.Checkouts)
+	}
+	if len(plan.RolloutGroups) != 1 || plan.RolloutGroups[0] != "main-release" {
+		t.Fatalf("unexpected rollout groups: %#v", plan.RolloutGroups)
+	}
+}

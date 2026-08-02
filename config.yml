@@ -119,6 +119,7 @@ repos:
     allowed_refs:
       - dev-release
       - uat-release
+      - main-release
 
 checkouts:
   marketplays-prod:
@@ -193,6 +194,11 @@ checkouts:
     repo: zino-downloader
     host: ubuntu-qbit
     cwd: /home/nino/uat/zino-downloader
+
+  zino-downloader-main:
+    repo: zino-downloader
+    host: ubuntu-qbit
+    cwd: /home/nino/prod/zino-downloader
 
 targets:
   marketplays:
@@ -558,6 +564,39 @@ targets:
         interval_seconds: 2
         request_timeout_seconds: 5
 
+  main-release:
+    checkout: zino-downloader-main
+    executor: systemd-build
+    service: zino-server.service
+    workdir: /home/nino/prod/zino-downloader
+    allowed_refs:
+      - main-release
+    watch_paths:
+      - cmd/**
+      - internal/**
+      - go.mod
+      - go.sum
+    ignore_paths:
+      - "**/*.md"
+      - deploy/**
+      - testdata/**
+    build_steps:
+      - go build -o zino-server ./cmd/zino-server
+      - go build -o zino-ctl ./cmd/zino-ctl
+    deploy_steps:
+      - sudo install -m 0755 zino-server zino-ctl /usr/local/bin/
+    service_control:
+      stop: sudo systemctl stop zino-server.service
+      start: sudo systemctl start zino-server.service
+    post_wait_http:
+      - name: wait for zino-server health
+        method: GET
+        url: http://192.168.2.10:8082/healthz
+        expected_status: 200
+        timeout_seconds: 120
+        interval_seconds: 2
+        request_timeout_seconds: 5
+
   nginx-reload:
     checkout: nginx-proxy
     executor: nginx-git
@@ -699,3 +738,9 @@ rollout_groups:
     ref: uat-release
     targets:
       - zino-downloader-uat
+
+  main-release:
+    repo: zino-downloader
+    ref: main-release
+    targets:
+      - main-release
