@@ -14,7 +14,7 @@ func TestPlanGiteaPushMatchesScopedTargets(t *testing.T) {
 	}
 
 	plan, err := PlanGiteaPush(cfg, GiteaPushPayload{
-		Ref: "refs/heads/main",
+		Ref: "refs/heads/main-release",
 		Repository: GiteaRepository{
 			Name: "ZinoHub",
 		},
@@ -38,7 +38,7 @@ func TestPlanGiteaPushReturnsNoTargetsForUnmatchedPaths(t *testing.T) {
 	}
 
 	plan, err := PlanGiteaPush(cfg, GiteaPushPayload{
-		Ref: "refs/heads/main",
+		Ref: "refs/heads/main-release",
 		Repository: GiteaRepository{
 			Name: "ZinoHub",
 		},
@@ -55,27 +55,73 @@ func TestPlanGiteaPushReturnsNoTargetsForUnmatchedPaths(t *testing.T) {
 	}
 }
 
-func TestPlanGiteaPushIgnoresDeploymentProcedureDocs(t *testing.T) {
+func TestPlanGiteaPushIgnoresMarkdownUpdatesAndMoves(t *testing.T) {
 	cfg, err := config.Load(filepath.Join("..", "..", "config.yml"))
 	if err != nil {
 		t.Fatalf("config.Load() error = %v", err)
 	}
 
-	plan, err := PlanGiteaPush(cfg, GiteaPushPayload{
-		Ref: "refs/heads/main",
-		Repository: GiteaRepository{
-			Name: "ZinoHub",
+	cases := []struct {
+		name    string
+		commit  GiteaCommit
+	}{
+		{
+			name:   "modified nested markdown",
+			commit: GiteaCommit{Modified: []string{"stack/downloading/x-downloader-api/deployment-procecdure.md"}},
 		},
-		Commits: []GiteaCommit{
-			{Modified: []string{"stack/downloading/x-downloader-api/deployment-procecdure.md"}},
+		{
+			name:   "modified deep zinohub markdown",
+			commit: GiteaCommit{Modified: []string{"zinohub/docs/notes.md"}},
 		},
-	})
-	if err != nil {
-		t.Fatalf("PlanGiteaPush() error = %v", err)
+		{
+			name: "moved markdown",
+			commit: GiteaCommit{
+				Removed: []string{"zinohub/old-notes.md"},
+				Added:   []string{"zinohub/docs/new-notes.md"},
+			},
+		},
 	}
 
-	if len(plan.Targets) != 0 {
-		t.Fatalf("expected ignored deployment doc to produce no targets, got %#v", plan.Targets)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			plan, err := PlanGiteaPush(cfg, GiteaPushPayload{
+				Ref: "refs/heads/main-release",
+				Repository: GiteaRepository{
+					Name: "ZinoHub",
+				},
+				Commits: []GiteaCommit{tc.commit},
+			})
+			if err != nil {
+				t.Fatalf("PlanGiteaPush() error = %v", err)
+			}
+			if len(plan.Targets) != 0 {
+				t.Fatalf("expected markdown-only changes to produce no targets, got %#v", plan.Targets)
+			}
+		})
+	}
+}
+
+func TestMatchPatternDoubleStar(t *testing.T) {
+	cases := []struct {
+		pattern string
+		path    string
+		want    bool
+	}{
+		{pattern: "**/*.md", path: "README.md", want: true},
+		{pattern: "**/*.md", path: "zinohub/foo.md", want: true},
+		{pattern: "**/*.md", path: "zinohub/docs/notes.md", want: true},
+		{pattern: "**/*.md", path: "zinohub/main.go", want: false},
+		{pattern: "zinohub/**/*.md", path: "zinohub/docs/notes.md", want: true},
+		{pattern: "zinohub/**/*.md", path: "stack/foo.md", want: false},
+		{pattern: "zinohub/**", path: "zinohub/main.go", want: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.pattern+"_"+tc.path, func(t *testing.T) {
+			if got := matchPattern(tc.pattern, tc.path); got != tc.want {
+				t.Fatalf("matchPattern(%q, %q) = %v, want %v", tc.pattern, tc.path, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -154,7 +200,7 @@ func TestPlanGiteaPushRoutesOnCompleteHookByRef(t *testing.T) {
 	}
 
 	mainPlan, err := PlanGiteaPush(cfg, GiteaPushPayload{
-		Ref: "refs/heads/main",
+		Ref: "refs/heads/main-release",
 		Repository: GiteaRepository{
 			Name: "ZinoHub",
 		},
@@ -163,13 +209,13 @@ func TestPlanGiteaPushRoutesOnCompleteHookByRef(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("PlanGiteaPush(main) error = %v", err)
+		t.Fatalf("PlanGiteaPush(main-release) error = %v", err)
 	}
 	if len(mainPlan.Targets) != 1 || mainPlan.Targets[0] != "completed-download-script" {
-		t.Fatalf("unexpected main targets: %#v", mainPlan.Targets)
+		t.Fatalf("unexpected main-release targets: %#v", mainPlan.Targets)
 	}
 	if len(mainPlan.RolloutGroups) != 1 || mainPlan.RolloutGroups[0] != "zinohub-main" {
-		t.Fatalf("unexpected main rollout groups: %#v", mainPlan.RolloutGroups)
+		t.Fatalf("unexpected main-release rollout groups: %#v", mainPlan.RolloutGroups)
 	}
 
 	devPlan, err := PlanGiteaPush(cfg, GiteaPushPayload{
@@ -202,7 +248,7 @@ func TestPlanGiteaPushRoutesBrokerAPIByRef(t *testing.T) {
 	}
 
 	mainPlan, err := PlanGiteaPush(cfg, GiteaPushPayload{
-		Ref: "refs/heads/main",
+		Ref: "refs/heads/main-release",
 		Repository: GiteaRepository{
 			Name: "ZinoHub",
 		},
@@ -211,10 +257,10 @@ func TestPlanGiteaPushRoutesBrokerAPIByRef(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("PlanGiteaPush(main) error = %v", err)
+		t.Fatalf("PlanGiteaPush(main-release) error = %v", err)
 	}
 	if len(mainPlan.Targets) != 1 || mainPlan.Targets[0] != "broker-api" {
-		t.Fatalf("unexpected main targets: %#v", mainPlan.Targets)
+		t.Fatalf("unexpected main-release targets: %#v", mainPlan.Targets)
 	}
 
 	devPlan, err := PlanGiteaPush(cfg, GiteaPushPayload{
@@ -269,7 +315,7 @@ func TestPlanGiteaPushRoutesZinohubByRef(t *testing.T) {
 	}
 
 	mainPlan, err := PlanGiteaPush(cfg, GiteaPushPayload{
-		Ref: "refs/heads/main",
+		Ref: "refs/heads/main-release",
 		Repository: GiteaRepository{
 			Name: "ZinoHub",
 		},
@@ -278,10 +324,10 @@ func TestPlanGiteaPushRoutesZinohubByRef(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("PlanGiteaPush(main) error = %v", err)
+		t.Fatalf("PlanGiteaPush(main-release) error = %v", err)
 	}
 	if len(mainPlan.Targets) != 1 || mainPlan.Targets[0] != "zinohub" {
-		t.Fatalf("unexpected main targets: %#v", mainPlan.Targets)
+		t.Fatalf("unexpected main-release targets: %#v", mainPlan.Targets)
 	}
 
 	uatPlan, err := PlanGiteaPush(cfg, GiteaPushPayload{

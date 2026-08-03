@@ -247,8 +247,70 @@ func matchPattern(pattern, changedPath string) bool {
 	case strings.HasSuffix(pattern, "/**"):
 		prefix := strings.TrimSuffix(pattern, "/**")
 		return changedPath == prefix || strings.HasPrefix(changedPath, prefix+"/")
+	case strings.Contains(pattern, "**"):
+		return matchDoubleStar(pattern, changedPath)
 	default:
 		matched, err := path.Match(pattern, changedPath)
 		return err == nil && matched
 	}
+}
+
+// matchDoubleStar matches globs that contain "**" (e.g. "**/*.md").
+// Go's path.Match does not treat "**" as recursive, so we handle it here.
+func matchDoubleStar(pattern, changedPath string) bool {
+	if !strings.Contains(pattern, "**") {
+		matched, err := path.Match(pattern, changedPath)
+		return err == nil && matched
+	}
+
+	parts := strings.SplitN(pattern, "**", 2)
+	prefix := parts[0]
+	suffix := parts[1]
+
+	if prefix != "" && !strings.HasSuffix(prefix, "/") {
+		return false
+	}
+	prefix = strings.TrimSuffix(prefix, "/")
+
+	if prefix != "" && changedPath != prefix && !strings.HasPrefix(changedPath, prefix+"/") {
+		return false
+	}
+
+	remainder := changedPath
+	if prefix != "" {
+		if changedPath == prefix {
+			remainder = ""
+		} else {
+			remainder = strings.TrimPrefix(changedPath, prefix+"/")
+		}
+	}
+
+	suffix = strings.TrimPrefix(suffix, "/")
+	if suffix == "" {
+		return true
+	}
+	if strings.Contains(suffix, "**") {
+		return matchDoubleStar(suffix, remainder)
+	}
+
+	if matchPlain(suffix, remainder) {
+		return true
+	}
+	for i := 0; i < len(remainder); i++ {
+		if remainder[i] != '/' {
+			continue
+		}
+		if matchPlain(suffix, remainder[i+1:]) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchPlain(pattern, changedPath string) bool {
+	if pattern == "" {
+		return changedPath == ""
+	}
+	matched, err := path.Match(pattern, changedPath)
+	return err == nil && matched
 }

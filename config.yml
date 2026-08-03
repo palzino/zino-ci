@@ -77,7 +77,7 @@ repos:
     provider: gitea
     name: ZinoHub
     allowed_refs:
-      - main
+      - main-release
       - dev
       - uat
 
@@ -238,12 +238,11 @@ targets:
     service: zinohub
     workdir: /root/zinohub/zinohub
     allowed_refs:
-      - main
+      - main-release
     watch_paths:
       - zinohub/**
     ignore_paths:
-      - zinohub/deployment-procecdure.md
-      - zinohub/deployment-procedure.md
+      - "**/*.md"
     build_steps:
       - go build -o temp .
     service_control:
@@ -299,8 +298,7 @@ targets:
     watch_paths:
       - zinohub/**
     ignore_paths:
-      - zinohub/deployment-procecdure.md
-      - zinohub/deployment-procedure.md
+      - "**/*.md"
     build_steps:
       - go build -o temp .
     service_control:
@@ -325,8 +323,7 @@ targets:
     watch_paths:
       - zinohub/**
     ignore_paths:
-      - zinohub/deployment-procecdure.md
-      - zinohub/deployment-procedure.md
+      - "**/*.md"
     build_steps:
       - go build -o temp .
     service_control:
@@ -376,12 +373,11 @@ targets:
     service: download-api-go
     workdir: /root/zinohub/stack/downloading/x-downloader-api
     allowed_refs:
-      - main
+      - main-release
     watch_paths:
       - stack/downloading/x-downloader-api/**
     ignore_paths:
-      - stack/downloading/x-downloader-api/deployment-procecdure.md
-      - stack/downloading/x-downloader-api/deployment-procedure.md
+      - "**/*.md"
     build_steps:
       - go build -o temp .
     service_control:
@@ -402,12 +398,11 @@ targets:
     service: broker.service
     workdir: /home/nino/ZinoHub/stack/downloading/download-webhook-api
     allowed_refs:
-      - main
+      - main-release
     watch_paths:
       - stack/downloading/download-webhook-api/**
     ignore_paths:
-      - stack/downloading/download-webhook-api/deployment-procecdure.md
-      - stack/downloading/download-webhook-api/deployment-procedure.md
+      - "**/*.md"
       - stack/downloading/download-webhook-api/webhook-api.service.example
     build_steps:
       - go build -o temp .
@@ -428,8 +423,7 @@ targets:
     watch_paths:
       - stack/downloading/download-webhook-api/**
     ignore_paths:
-      - stack/downloading/download-webhook-api/deployment-procecdure.md
-      - stack/downloading/download-webhook-api/deployment-procedure.md
+      - "**/*.md"
       - stack/downloading/download-webhook-api/webhook-api.service.example
     build_steps:
       - go build -o temp .
@@ -450,8 +444,7 @@ targets:
     watch_paths:
       - stack/downloading/download-webhook-api/**
     ignore_paths:
-      - stack/downloading/download-webhook-api/deployment-procecdure.md
-      - stack/downloading/download-webhook-api/deployment-procedure.md
+      - "**/*.md"
       - stack/downloading/download-webhook-api/webhook-api.service.example
     build_steps:
       - go build -o temp .
@@ -467,12 +460,11 @@ targets:
     executor: build-sync
     workdir: /home/nino/ZinoHub/stack/downloading/on-complete-script
     allowed_refs:
-      - main
+      - main-release
     watch_paths:
       - stack/downloading/on-complete-script/**
     ignore_paths:
-      - stack/downloading/on-complete-script/deployment-procecdure.md
-      - stack/downloading/on-complete-script/deployment-procedure.md
+      - "**/*.md"
     build_steps:
       - go build -o download-complete-hook .
     files:
@@ -489,8 +481,7 @@ targets:
     watch_paths:
       - stack/downloading/on-complete-script/**
     ignore_paths:
-      - stack/downloading/on-complete-script/deployment-procecdure.md
-      - stack/downloading/on-complete-script/deployment-procedure.md
+      - "**/*.md"
     build_steps:
       - go build -o download-complete-hook .
     files:
@@ -692,7 +683,7 @@ targets:
 rollout_groups:
   zinohub-main:
     repo: zinohub
-    ref: main
+    ref: main-release
     targets:
       - zinohub
       - x-downloader-api
