@@ -14,20 +14,26 @@ import (
 var (
 	metricsOnce sync.Once
 
-	webhookRequests metric.Int64Counter
-	jobsStarted     metric.Int64Counter
-	jobsCompleted   metric.Int64Counter
-	jobsTerminal    metric.Int64Counter
-	jobDuration     metric.Float64Histogram
-	stepsCompleted  metric.Int64Counter
-	stepDuration    metric.Float64Histogram
+	webhookRequests  metric.Int64Counter
+	jobsStarted      metric.Int64Counter
+	jobsCompleted    metric.Int64Counter
+	jobsTerminal     metric.Int64Counter
+	jobDuration      metric.Float64Histogram
+	stepsCompleted   metric.Int64Counter
+	stepDuration     metric.Float64Histogram
 	targetsCompleted metric.Int64Counter
-	targetDuration  metric.Float64Histogram
-	lockWait        metric.Float64Histogram
-	serviceStops    metric.Int64Counter
-	activeJobsGauge metric.Int64ObservableGauge
+	targetDuration   metric.Float64Histogram
+	lockWait         metric.Float64Histogram
+	serviceStops     metric.Int64Counter
+	activeJobsGauge  metric.Int64ObservableGauge
 
 	activeJobs atomic.Int64
+)
+
+// Second-scale buckets (OTel defaults start at 5s and make p95 stick near 4.75s).
+var (
+	deployDurationBuckets = []float64{1, 2.5, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300, 600}
+	shortDurationBuckets  = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 15, 30, 60, 120}
 )
 
 func initMetrics() {
@@ -54,6 +60,7 @@ func initMetrics() {
 			"zino_ci_job_duration_seconds",
 			metric.WithUnit("s"),
 			metric.WithDescription("Deployment job execution duration in seconds."),
+			metric.WithExplicitBucketBoundaries(deployDurationBuckets...),
 		)
 		stepsCompleted, _ = meter.Int64Counter(
 			"zino_ci_steps_completed",
@@ -63,6 +70,7 @@ func initMetrics() {
 			"zino_ci_step_duration_seconds",
 			metric.WithUnit("s"),
 			metric.WithDescription("Deployment step duration in seconds."),
+			metric.WithExplicitBucketBoundaries(shortDurationBuckets...),
 		)
 		targetsCompleted, _ = meter.Int64Counter(
 			"zino_ci_targets_completed",
@@ -72,11 +80,13 @@ func initMetrics() {
 			"zino_ci_target_duration_seconds",
 			metric.WithUnit("s"),
 			metric.WithDescription("Deployment target execution duration in seconds."),
+			metric.WithExplicitBucketBoundaries(deployDurationBuckets...),
 		)
 		lockWait, _ = meter.Float64Histogram(
 			"zino_ci_deploy_lock_wait_seconds",
 			metric.WithUnit("s"),
 			metric.WithDescription("Time spent waiting to acquire deploy locks."),
+			metric.WithExplicitBucketBoundaries(shortDurationBuckets...),
 		)
 		serviceStops, _ = meter.Int64Counter(
 			"zino_ci_service_stops",
