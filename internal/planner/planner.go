@@ -225,7 +225,8 @@ func matchesRef(patterns []string, ref string) bool {
 	return matchesPath(patterns, ref)
 }
 
-func matchesPath(patterns []string, changedPath string) bool {
+// MatchesPath reports whether changedPath matches any of the patterns.
+func MatchesPath(patterns []string, changedPath string) bool {
 	for _, pattern := range patterns {
 		if matchPattern(pattern, changedPath) {
 			return true
@@ -233,6 +234,10 @@ func matchesPath(patterns []string, changedPath string) bool {
 	}
 
 	return false
+}
+
+func matchesPath(patterns []string, changedPath string) bool {
+	return MatchesPath(patterns, changedPath)
 }
 
 func matchPattern(pattern, changedPath string) bool {

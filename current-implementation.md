@@ -137,7 +137,11 @@ Executor behavior summary:
   Runs `config_test_command` and then `reload_command`.
 
 - `git-compose`
-  Runs `docker compose -f <compose_file> up -d <allowed_services...>`.
+  Path-scoped apply: `up -d` for `service_paths` matches (intersected with live compose services).
+  Topology reconcile (compose-file / `reconcile_all_paths`, or no `service_paths`):
+  `desired = compose config --services ∩ allowed_services`, then
+  `up -d --remove-orphans <desired>`. Pre/post service lists audit removals;
+  allowlist entries missing from compose are recorded as drift warnings.
 
 ### Job history and step logging
 
@@ -279,7 +283,8 @@ As of today, the config models:
 - Config lists provider `github`
 - Executor implemented is `git-compose`
 - Current target is `obs-prometheus`
-- This is currently driven by repo path matching and compose apply behavior
+- Path changes under service config dirs apply only that Compose service
+- `docker-compose.yml` changes topology-reconcile `compose ∩ allowed_services` with `--remove-orphans` (safe service removal; volumes not deleted)
 
 ## How A Job Flows Today
 
@@ -372,7 +377,7 @@ These are important for any future agent picking this up.
 ### Estate-specific gaps
 
 - `nginx-certbot` flow is not implemented
-- `obs` execution is basic `compose up` behavior, not a richer service-specific reconcile model
+- `obs` `git-compose` selects services via `service_paths`; compose-file changes reconcile the full allowlist
 
 ## Design Decisions That Have Been Settled
 
@@ -406,7 +411,6 @@ Concrete next tasks that can be picked up with minimal context:
 - add dirty-working-tree detection before checkout reset
 - add a small version or build-info endpoint for easier operational debugging
 - add filtering by status, repo, or target in the UI
-- improve `git-compose` so service selection is more granular
 - implement deferred `nginx-certbot` support with strong guardrails
 
 ## Bottom Line

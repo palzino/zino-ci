@@ -127,7 +127,7 @@ The `broker-api` target uses Ubuntu + systemd: build in `stack/downloading/downl
 - `file-sync` — `cp` (and optional `chmod`) for small artifact-style deploys.
 - `build-sync` — `build_steps`, then `cp`/optional `chmod` for built artifacts that are not services.
 - `nginx-git` — `config_test_command` then `reload_command` from the checkout `cwd` (after git sync).
-- `git-compose` — after sync, `docker compose -f <compose_file> up -d <allowed_services…>` from checkout `cwd`.
+- `git-compose` — after sync, reconciles Compose from checkout `cwd`. `allowed_services` is a permission ceiling. Path hits under `service_paths` do a scoped `up -d` (no orphan prune). Compose-file / `reconcile_all_paths` changes do a topology reconcile: `desired = compose config --services ∩ allowed_services`, then `up -d --remove-orphans <desired>`; removed services are audited on the job and allowlist drift is warned.
 
 ## Target HTTP hooks
 
@@ -173,7 +173,7 @@ The sample `config.yml` models:
 - Ubuntu/systemd build-and-restart (`broker-api`)
 - `build-sync` for the qBittorrent completion hook CLI
 - Nginx config test + reload
-- Selective Compose reconciliation for `obs` via `git-compose` and narrow `watch_paths`
+- Selective Compose reconciliation for `obs` via `git-compose`, `service_paths`, and narrow `watch_paths`
 
 Repos referenced there include: `marketplays`, `Zfit-WorkOut-Planner`, `blogv2`, `ZinoHub` (key `zinohub`), `nginx-config`, and `obs`. Names in `repos.*.name` must match the webhook’s `repository.name` exactly.
 
@@ -534,7 +534,6 @@ Likely next improvements:
 - provider-neutral or provider-specific webhook endpoints
 - GitHub `X-Hub-Signature-256` verification
 - better Git safety and preflight checks
-- richer `git-compose` behavior
 - filtering/search in the UI
 - optional SQLite persistence if usage grows
 - guarded `nginx-certbot` support

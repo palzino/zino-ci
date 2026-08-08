@@ -214,6 +214,8 @@ func (e *Engine) execute(ctx context.Context, jobID string, plan planner.Plan, c
 
 		unlockCheckout := e.acquireLock(ctx, "checkout:"+checkoutName, "checkout", checkoutName)
 
+		preComposeServices := e.capturePreComposeServices(ctx, jobID, plan, cfg, targetNames, host, checkout.Cwd)
+
 		checkoutReady := true
 		var checkoutErr error
 		if checkout.RequiresSync() {
@@ -250,7 +252,7 @@ func (e *Engine) execute(ctx context.Context, jobID string, plan planner.Plan, c
 				continue
 			}
 
-			if err := e.executeTarget(ctx, jobID, plan.RepoName, plan.Ref, targetName, cfg); err != nil {
+			if err := e.executeTarget(ctx, jobID, plan.RepoName, plan.Ref, targetName, plan.ChangedPaths, preComposeServices[targetName], cfg); err != nil {
 				failures = append(failures, targetFailure{
 					Target: targetName,
 					Reason: err.Error(),
@@ -342,7 +344,36 @@ func (e *Engine) syncCheckout(ctx context.Context, jobID, repo, checkoutName str
 	return nil
 }
 
-func (e *Engine) executeTarget(ctx context.Context, jobID, repo, ref, targetName string, cfg *config.Config) (err error) {
+func (e *Engine) capturePreComposeServices(ctx context.Context, jobID string, plan planner.Plan, cfg *config.Config, targetNames []string, host config.Host, cwd string) map[string][]string {
+	pre := make(map[string][]string)
+	for _, targetName := range targetNames {
+		target := cfg.Targets[targetName]
+		if target.Executor != "git-compose" {
+			continue
+		}
+		kind, _, err := planComposeReconcile(target, plan.ChangedPaths)
+		if err != nil || kind != composeReconcileTopology {
+			continue
+		}
+		services, listErr := e.listComposeServices(ctx, jobID, plan.RepoName, targetName, target, host, cwd, "compose config services (pre-sync)")
+		if listErr != nil {
+			logger.Log.WarnContext(ctx, "compose_pre_services_unavailable",
+				"module", "deploy",
+				"job_id", jobID,
+				"repo", plan.RepoName,
+				"target", targetName,
+				"error", listErr,
+			)
+			e.recordInfoStepBestEffort(ctx, jobID, plan.RepoName, targetName, target.Checkout, "compose pre-services",
+				fmt.Sprintf("pre-sync compose service list unavailable: %v", listErr))
+			continue
+		}
+		pre[targetName] = services
+	}
+	return pre
+}
+
+func (e *Engine) executeTarget(ctx context.Context, jobID, repo, ref, targetName string, changedPaths []string, preComposeServices []string, cfg *config.Config) (err error) {
 	ctx, span := otel.Tracer(observability.TracerDeploy).Start(ctx, "deploy.target")
 	defer span.End()
 
@@ -447,9 +478,7 @@ func (e *Engine) executeTarget(ctx context.Context, jobID, repo, ref, targetName
 			return err
 		}
 	case "git-compose":
-		services := strings.Join(target.AllowedServices, " ")
-		command := fmt.Sprintf("docker compose -f %s up -d %s", shellQuote(target.ComposeFile), services)
-		if _, err = e.runStep(ctx, jobID, repo, targetName, targetName, target.Checkout, "compose up", host, checkoutCfg.Cwd, command); err != nil {
+		if err = e.executeGitCompose(ctx, jobID, repo, targetName, target, host, checkoutCfg.Cwd, changedPaths, preComposeServices, span); err != nil {
 			return err
 		}
 	default:
@@ -463,6 +492,160 @@ func (e *Engine) executeTarget(ctx context.Context, jobID, repo, ref, targetName
 		return err
 	}
 
+	return nil
+}
+
+func (e *Engine) executeGitCompose(ctx context.Context, jobID, repo, targetName string, target config.Target, host config.Host, cwd string, changedPaths, preComposeServices []string, span trace.Span) error {
+	kind, selected, err := planComposeReconcile(target, changedPaths)
+	if err != nil {
+		return fmt.Errorf("target %s: %w", targetName, err)
+	}
+
+	composeServices, err := e.listComposeServices(ctx, jobID, repo, targetName, target, host, cwd, "compose config services")
+	if err != nil {
+		return fmt.Errorf("target %s: list compose services: %w", targetName, err)
+	}
+	allowed := uniqueSorted(target.AllowedServices)
+
+	var desired, removed []string
+	removeOrphans := false
+
+	switch kind {
+	case composeReconcileTopology:
+		desired = intersectServices(composeServices, allowed)
+		if len(desired) == 0 {
+			return fmt.Errorf("target %s: no allowed services present in compose file", targetName)
+		}
+		removeOrphans = true
+
+		if stale := differenceServices(allowed, composeServices); len(stale) > 0 {
+			msg := "allowed_services missing from compose file (config drift): " + strings.Join(stale, ", ")
+			logger.Log.WarnContext(ctx, "compose_allowlist_drift",
+				"module", "deploy",
+				"job_id", jobID,
+				"repo", repo,
+				"target", targetName,
+				"stale_services", stale,
+			)
+			e.recordInfoStepBestEffort(ctx, jobID, repo, targetName, target.Checkout, "compose allowlist drift", msg)
+		}
+
+		removed = intersectServices(differenceServices(preComposeServices, composeServices), allowed)
+		if len(removed) > 0 {
+			msg := "services removed from compose (will be pruned as orphans): " + strings.Join(removed, ", ")
+			logger.Log.WarnContext(ctx, "compose_services_removed",
+				"module", "deploy",
+				"job_id", jobID,
+				"repo", repo,
+				"target", targetName,
+				"removed_services", removed,
+			)
+			e.recordInfoStepBestEffort(ctx, jobID, repo, targetName, target.Checkout, "compose removed", msg)
+		}
+
+	case composeReconcileApply:
+		desired = intersectServices(selected, composeServices)
+		if len(desired) == 0 {
+			return fmt.Errorf("target %s: selected services %v are not defined in compose file", targetName, selected)
+		}
+		if missing := differenceServices(selected, composeServices); len(missing) > 0 {
+			msg := "selected services missing from compose file: " + strings.Join(missing, ", ")
+			logger.Log.WarnContext(ctx, "compose_selection_drift",
+				"module", "deploy",
+				"job_id", jobID,
+				"repo", repo,
+				"target", targetName,
+				"missing_services", missing,
+			)
+			e.recordInfoStepBestEffort(ctx, jobID, repo, targetName, target.Checkout, "compose selection drift", msg)
+		}
+
+	default:
+		return fmt.Errorf("target %s: unknown compose reconcile kind %d", targetName, kind)
+	}
+
+	command := composeUpCommand(target.ComposeFile, desired, removeOrphans)
+	span.SetAttributes(
+		attribute.String("compose.reconcile", kind.String()),
+		attribute.StringSlice("compose.services", desired),
+	)
+	if len(removed) > 0 {
+		span.SetAttributes(attribute.StringSlice("compose.removed", removed))
+	}
+	logger.Log.InfoContext(ctx, "compose_reconcile",
+		"module", "deploy",
+		"job_id", jobID,
+		"repo", repo,
+		"target", targetName,
+		"kind", kind.String(),
+		"services", desired,
+		"removed_services", removed,
+		"remove_orphans", removeOrphans,
+		"command", command,
+	)
+
+	if _, err := e.runStep(ctx, jobID, repo, targetName, targetName, target.Checkout, "compose up", host, cwd, command); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (e *Engine) listComposeServices(ctx context.Context, jobID, repo, targetName string, target config.Target, host config.Host, cwd, stepName string) ([]string, error) {
+	command := composeConfigServicesCommand(target.ComposeFile)
+	output, err := e.runStep(ctx, jobID, repo, targetName, targetName, target.Checkout, stepName, host, cwd, command)
+	if err != nil {
+		return nil, err
+	}
+	services := parseComposeServices(output)
+	if len(services) == 0 {
+		return nil, fmt.Errorf("compose config --services returned no services")
+	}
+	return services, nil
+}
+
+func (e *Engine) recordInfoStepBestEffort(ctx context.Context, jobID, repo, targetName, checkout, stepName, message string) {
+	if err := e.recordInfoStep(ctx, jobID, repo, targetName, checkout, stepName, message); err != nil {
+		logger.Log.WarnContext(ctx, "compose_info_step_store_failed",
+			"module", "deploy",
+			"job_id", jobID,
+			"repo", repo,
+			"target", targetName,
+			"step", stepName,
+			"error", err,
+		)
+	}
+}
+
+func (e *Engine) recordInfoStep(ctx context.Context, jobID, repo, targetName, checkout, stepName, message string) error {
+	now := time.Now().UTC()
+	step := jobs.Step{
+		Name:       stepName,
+		Scope:      targetName,
+		Command:    stepName,
+		Status:     jobs.StepSucceeded,
+		Output:     message,
+		StartedAt:  now,
+		FinishedAt: now,
+	}
+	_, err := e.store.Update(ctx, jobID, func(job *jobs.Job) error {
+		job.Steps = append(job.Steps, step)
+		job.Message = message
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	logger.Log.InfoContext(ctx, "deployment_step_completed",
+		"module", "deploy",
+		"job_id", jobID,
+		"repo", repo,
+		"scope", targetName,
+		"target", targetName,
+		"checkout", checkout,
+		"step", stepName,
+		"status", string(step.Status),
+		"output", message,
+	)
 	return nil
 }
 

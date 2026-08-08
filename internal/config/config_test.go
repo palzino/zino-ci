@@ -34,6 +34,17 @@ func TestLoadCurrentConfig(t *testing.T) {
 	if zinohub.ServiceControl.StopRecovery.SleepSeconds != 3 {
 		t.Fatalf("unexpected zinohub stop_recovery.sleep_seconds %d", zinohub.ServiceControl.StopRecovery.SleepSeconds)
 	}
+
+	obs := cfg.Targets["obs-prometheus"]
+	if len(obs.ServicePaths) == 0 {
+		t.Fatal("expected obs-prometheus.service_paths")
+	}
+	if got := obs.ServicePaths["loki"]; len(got) != 1 || got[0] != "loki/**" {
+		t.Fatalf("unexpected obs-prometheus.service_paths.loki %#v", got)
+	}
+	if len(obs.AllowedServices) < 12 {
+		t.Fatalf("expected expanded obs allowed_services, got %d", len(obs.AllowedServices))
+	}
 }
 
 func TestWebhookTokenMatchesSupportsBearerPrefix(t *testing.T) {
@@ -79,6 +90,51 @@ targets:
     workdir: /tmp/repo
     watch_paths: ["**"]
     steps: ["docker-compose up -d"]
+`
+
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	if _, err := Load(path); err == nil {
+		t.Fatal("Load() expected error, got nil")
+	}
+}
+
+func TestLoadRejectsGitComposeServicePathOutsideAllowlist(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yml")
+	content := `
+server:
+  listen_address: ":8080"
+auth:
+  webhook_header: X-Test
+  webhook_token_env: TEST_TOKEN
+database:
+  url: postgres://zinohub:password@127.0.0.1:5432/zino-ci?sslmode=disable
+hosts:
+  h1:
+    address: 127.0.0.1
+    transport: ssh
+    user: root
+repos:
+  r1:
+    provider: gitea
+    name: r1
+    allowed_refs: [main]
+checkouts:
+  c1:
+    repo: r1
+    host: h1
+    cwd: /tmp/repo
+targets:
+  t1:
+    checkout: c1
+    executor: git-compose
+    watch_paths: ["loki/**"]
+    compose_file: docker-compose.yml
+    allowed_services: [loki]
+    service_paths:
+      prometheus: [prometheus/**]
 `
 
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {

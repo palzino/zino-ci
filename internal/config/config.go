@@ -85,26 +85,28 @@ type Checkout struct {
 }
 
 type Target struct {
-	Checkout          string         `yaml:"checkout"`
-	Executor          string         `yaml:"executor"`
-	Service           string         `yaml:"service"`
-	Workdir           string         `yaml:"workdir"`
-	WatchPaths        []string       `yaml:"watch_paths"`
-	IgnorePaths       []string       `yaml:"ignore_paths"`
-	AllowedRefs       []string       `yaml:"allowed_refs"`
-	Steps             []string       `yaml:"steps"`
-	BuildSteps        []string       `yaml:"build_steps"`
-	DeploySteps       []string       `yaml:"deploy_steps"`
-	ServiceControl    ServiceControl `yaml:"service_control"`
-	Files             []FileSync     `yaml:"files"`
-	ConfigTestCommand string         `yaml:"config_test_command"`
-	ReloadCommand     string         `yaml:"reload_command"`
-	ComposeFile       string         `yaml:"compose_file"`
-	AllowedServices   []string       `yaml:"allowed_services"`
-	PreHTTP           []HTTPAction   `yaml:"pre_http"`
-	PreWaitHTTP       []HTTPWait     `yaml:"pre_wait_http"`
-	PostWaitHTTP      []HTTPWait     `yaml:"post_wait_http"`
-	PostHTTP          []HTTPAction   `yaml:"post_http"`
+	Checkout          string              `yaml:"checkout"`
+	Executor          string              `yaml:"executor"`
+	Service           string              `yaml:"service"`
+	Workdir           string              `yaml:"workdir"`
+	WatchPaths        []string            `yaml:"watch_paths"`
+	IgnorePaths       []string            `yaml:"ignore_paths"`
+	AllowedRefs       []string            `yaml:"allowed_refs"`
+	Steps             []string            `yaml:"steps"`
+	BuildSteps        []string            `yaml:"build_steps"`
+	DeploySteps       []string            `yaml:"deploy_steps"`
+	ServiceControl    ServiceControl      `yaml:"service_control"`
+	Files             []FileSync          `yaml:"files"`
+	ConfigTestCommand string              `yaml:"config_test_command"`
+	ReloadCommand     string              `yaml:"reload_command"`
+	ComposeFile       string              `yaml:"compose_file"`
+	AllowedServices   []string            `yaml:"allowed_services"`
+	ServicePaths      map[string][]string `yaml:"service_paths"`
+	ReconcileAllPaths []string            `yaml:"reconcile_all_paths"`
+	PreHTTP           []HTTPAction        `yaml:"pre_http"`
+	PreWaitHTTP       []HTTPWait          `yaml:"pre_wait_http"`
+	PostWaitHTTP      []HTTPWait          `yaml:"post_wait_http"`
+	PostHTTP          []HTTPAction        `yaml:"post_http"`
 }
 
 type ServiceControl struct {
@@ -378,6 +380,7 @@ func (c *Config) Validate() error {
 			if len(target.AllowedServices) == 0 {
 				problems = append(problems, fmt.Sprintf("targets.%s.allowed_services must not be empty for git-compose", name))
 			}
+			problems = append(problems, validateGitComposeServicePaths(name, target)...)
 		case "nginx-git":
 			if strings.TrimSpace(target.ConfigTestCommand) == "" {
 				problems = append(problems, fmt.Sprintf("targets.%s.config_test_command is required for nginx-git", name))
@@ -493,6 +496,40 @@ func validateServiceControl(name string, target Target, required bool) []string 
 		}
 	}
 
+	return problems
+}
+
+func validateGitComposeServicePaths(targetName string, target Target) []string {
+	if len(target.ServicePaths) == 0 {
+		return nil
+	}
+
+	allowed := make(map[string]struct{}, len(target.AllowedServices))
+	for _, service := range target.AllowedServices {
+		allowed[service] = struct{}{}
+	}
+
+	var problems []string
+	for service, patterns := range target.ServicePaths {
+		prefix := fmt.Sprintf("targets.%s.service_paths.%s", targetName, service)
+		if _, ok := allowed[service]; !ok {
+			problems = append(problems, fmt.Sprintf("%s is not in allowed_services", prefix))
+		}
+		if len(patterns) == 0 {
+			problems = append(problems, prefix+" must not be empty")
+			continue
+		}
+		for i, pattern := range patterns {
+			if strings.TrimSpace(pattern) == "" {
+				problems = append(problems, fmt.Sprintf("%s[%d] must not be empty", prefix, i))
+			}
+		}
+	}
+	for i, pattern := range target.ReconcileAllPaths {
+		if strings.TrimSpace(pattern) == "" {
+			problems = append(problems, fmt.Sprintf("targets.%s.reconcile_all_paths[%d] must not be empty", targetName, i))
+		}
+	}
 	return problems
 }
 

@@ -609,13 +609,38 @@ targets:
       - loki/**
       - prometheus/**
       - tempo/**
+    ignore_paths:
+      - "**/*.md"
+      - grafana-dashboards/**
     compose_file: docker-compose.yml
+    # Permission ceiling + topology membership: compose-file changes
+    # up these (image pin bumps included) and prune orphans outside compose.
     allowed_services:
-      - prometheus
       - alloy
-      - grafana
       - loki
       - tempo
+      - prometheus
+      - grafana
+      - mcp-grafana
+      - proxmox
+      - nginx
+      - pgsql
+      - qbittorrent-exporter
+      - adguard
+      - cadvisor
+    reconcile_all_paths:
+      - docker-compose.yml
+    service_paths:
+      alloy:
+        - alloy/**
+      loki:
+        - loki/**
+      tempo:
+        - tempo/**
+      prometheus:
+        - prometheus/**
+      grafana:
+        - grafana/**
 
   zino-ci-config:
     checkout: zino-ci-prod

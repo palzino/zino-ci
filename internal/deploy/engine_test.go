@@ -20,6 +20,7 @@ type fakeRemote struct {
 	fail         map[string]error
 	failTimes    map[string]int
 	failAttempts map[string]int
+	outputs      map[string]string
 }
 
 type remoteCall struct {
@@ -46,8 +47,30 @@ func (f *fakeRemote) Run(ctx context.Context, host config.Host, workdir, command
 	if err, ok := f.fail[command]; ok {
 		return "failed output", err
 	}
+	for match, output := range f.outputs {
+		if strings.Contains(command, match) {
+			return output, nil
+		}
+	}
 
 	return "ok", nil
+}
+
+func obsComposeServicesOutput() string {
+	return strings.Join([]string{
+		"alloy",
+		"loki",
+		"tempo",
+		"prometheus",
+		"grafana",
+		"mcp-grafana",
+		"proxmox",
+		"nginx",
+		"pgsql",
+		"qbittorrent-exporter",
+		"adguard",
+		"cadvisor",
+	}, "\n")
 }
 
 func withZeroStopRecoverySleep(cfg *config.Config, targetName string) *config.Config {
@@ -510,6 +533,194 @@ func (b *blockingRemote) Run(ctx context.Context, host config.Host, workdir, com
 	}
 	<-ctx.Done()
 	return "", ctx.Err()
+}
+
+func TestEngineGitComposeSelectsAffectedServices(t *testing.T) {
+	t.Setenv("ZINO_DEPLOY_TOKEN", "test-token")
+
+	runtimeCfg, err := config.LoadRuntime(filepath.Join("..", "..", "config.yml"))
+	if err != nil {
+		t.Fatalf("config.LoadRuntime() error = %v", err)
+	}
+
+	store := jobs.NewMemoryStore()
+	job, err := store.Create(context.Background(), jobs.Job{
+		Trigger:   "gitea-push",
+		Repo:      "obs",
+		Ref:       "main",
+		Status:    jobs.StatusPlanned,
+		Targets:   []string{"obs-prometheus"},
+		Checkouts: []string{"obs-stack"},
+	})
+	if err != nil {
+		t.Fatalf("store.Create() error = %v", err)
+	}
+
+	remote := &fakeRemote{outputs: map[string]string{
+		"config --services": obsComposeServicesOutput(),
+	}}
+	engine := NewEngine(runtimeCfg, store, remote)
+	engine.timeout = 2 * time.Second
+
+	engine.run(job.ID, planner.Plan{
+		RepoKey:      "obs",
+		RepoName:     "obs",
+		Ref:          "main",
+		Targets:      []string{"obs-prometheus"},
+		Checkouts:    []string{"obs-stack"},
+		ChangedPaths: []string{"loki/loki-config.yaml"},
+	}, runtimeCfg.Snapshot().Config)
+
+	got, ok, err := store.Get(context.Background(), job.ID)
+	if err != nil {
+		t.Fatalf("store.Get() error = %v", err)
+	}
+	if !ok {
+		t.Fatal("job missing")
+	}
+	if got.Status != jobs.StatusSucceeded {
+		t.Fatalf("status = %q, want succeeded; message=%q", got.Status, got.Message)
+	}
+
+	var composeCmd string
+	for _, call := range remote.calls {
+		if strings.Contains(call.command, "docker compose") && strings.Contains(call.command, "up -d") {
+			composeCmd = call.command
+			break
+		}
+	}
+	if composeCmd == "" {
+		t.Fatalf("compose up command not found in %#v", remote.calls)
+	}
+	if !strings.Contains(composeCmd, "up -d loki") {
+		t.Fatalf("compose command = %q, want only loki selected", composeCmd)
+	}
+	if strings.Contains(composeCmd, "--remove-orphans") {
+		t.Fatalf("compose command = %q, path apply must not remove orphans", composeCmd)
+	}
+	for _, service := range []string{"prometheus", "alloy", "grafana", "tempo", "cadvisor"} {
+		if strings.Contains(composeCmd, service) {
+			t.Fatalf("compose command = %q, unexpectedly includes %s", composeCmd, service)
+		}
+	}
+}
+
+func TestEngineGitComposeTopologyRemovesOrphans(t *testing.T) {
+	t.Setenv("ZINO_DEPLOY_TOKEN", "test-token")
+
+	runtimeCfg, err := config.LoadRuntime(filepath.Join("..", "..", "config.yml"))
+	if err != nil {
+		t.Fatalf("config.LoadRuntime() error = %v", err)
+	}
+
+	store := jobs.NewMemoryStore()
+	job, err := store.Create(context.Background(), jobs.Job{
+		Trigger:   "gitea-push",
+		Repo:      "obs",
+		Ref:       "main",
+		Status:    jobs.StatusPlanned,
+		Targets:   []string{"obs-prometheus"},
+		Checkouts: []string{"obs-stack"},
+	})
+	if err != nil {
+		t.Fatalf("store.Create() error = %v", err)
+	}
+
+	preServices := obsComposeServicesOutput()
+	postServices := strings.Join([]string{
+		"alloy", "loki", "tempo", "prometheus", "grafana", "mcp-grafana",
+		"proxmox", "nginx", "pgsql", "adguard", "cadvisor",
+	}, "\n")
+
+	configCalls := 0
+	remote := &sequenceRemote{
+		handler: func(command string) (string, error) {
+			if strings.Contains(command, "config --services") {
+				configCalls++
+				if configCalls == 1 {
+					return preServices, nil
+				}
+				return postServices, nil
+			}
+			return "ok", nil
+		},
+	}
+
+	engine := NewEngine(runtimeCfg, store, remote)
+	engine.timeout = 2 * time.Second
+
+	engine.run(job.ID, planner.Plan{
+		RepoKey:      "obs",
+		RepoName:     "obs",
+		Ref:          "main",
+		Targets:      []string{"obs-prometheus"},
+		Checkouts:    []string{"obs-stack"},
+		ChangedPaths: []string{"docker-compose.yml"},
+	}, runtimeCfg.Snapshot().Config)
+
+	got, ok, err := store.Get(context.Background(), job.ID)
+	if err != nil {
+		t.Fatalf("store.Get() error = %v", err)
+	}
+	if !ok {
+		t.Fatal("job missing")
+	}
+	if got.Status != jobs.StatusSucceeded {
+		t.Fatalf("status = %q, want succeeded; message=%q", got.Status, got.Message)
+	}
+
+	var sawRemoved, sawDrift, sawPreSync, sawOrphans, sawQbit bool
+	for _, step := range got.Steps {
+		if step.Name == "compose removed" && strings.Contains(step.Output, "qbittorrent-exporter") {
+			sawRemoved = true
+		}
+		if step.Name == "compose allowlist drift" && strings.Contains(step.Output, "qbittorrent-exporter") {
+			sawDrift = true
+		}
+		if step.Name == "compose config services (pre-sync)" {
+			sawPreSync = true
+		}
+	}
+	for _, call := range remote.calls {
+		if strings.Contains(call.command, "up -d") && strings.Contains(call.command, "--remove-orphans") {
+			sawOrphans = true
+			if strings.Contains(call.command, "qbittorrent-exporter") {
+				sawQbit = true
+			}
+		}
+	}
+	if !sawRemoved {
+		t.Fatalf("expected compose removed step mentioning qbittorrent-exporter; steps=%#v", got.Steps)
+	}
+	if !sawDrift {
+		t.Fatal("expected allowlist drift warning for qbittorrent-exporter")
+	}
+	if !sawPreSync {
+		t.Fatal("expected pre-sync compose config services step")
+	}
+	if !sawOrphans {
+		t.Fatal("expected topology up with --remove-orphans")
+	}
+	if sawQbit {
+		t.Fatal("topology up must not include removed qbittorrent-exporter")
+	}
+}
+
+type sequenceRemote struct {
+	calls   []remoteCall
+	handler func(command string) (string, error)
+}
+
+func (s *sequenceRemote) Run(ctx context.Context, host config.Host, workdir, command string) (string, error) {
+	s.calls = append(s.calls, remoteCall{
+		host:    host.Address,
+		workdir: workdir,
+		command: command,
+	})
+	if s.handler == nil {
+		return "ok", nil
+	}
+	return s.handler(command)
 }
 
 func TestEnginePersistsFailureAfterTimeout(t *testing.T) {
