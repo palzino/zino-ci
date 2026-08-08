@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"log"
 	"net/http"
-	"path/filepath"
+	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
@@ -53,10 +56,16 @@ func main() {
 		}
 	}()
 
-	jobStore, err := jobs.NewStore(filepath.Join(".data", "jobs.json"))
+	// NewStore applies its own migrate/open vs import/reclaim budgets.
+	jobStore, err := jobs.NewStore(context.Background(), snapshot.Config.Database.URL)
 	if err != nil {
 		log.Fatalf("create job store: %v", err)
 	}
+	defer func() {
+		if err := jobStore.Close(); err != nil {
+			log.Printf("close job store: %v", err)
+		}
+	}()
 
 	engine := deploy.NewEngine(runtimeCfg, jobStore, deploy.SSHRunner{})
 
@@ -80,7 +89,35 @@ func main() {
 			return r.Method + " " + r.URL.Path
 		}),
 	)
-	if err := http.ListenAndServe(snapshot.Config.Server.ListenAddress, handler); err != nil {
-		log.Fatalf("serve: %v", err)
+
+	httpServer := &http.Server{
+		Addr:              snapshot.Config.Server.ListenAddress,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
 	}
+
+	serveErr := make(chan error, 1)
+	go func() {
+		serveErr <- httpServer.ListenAndServe()
+	}()
+
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	select {
+	case <-sigCtx.Done():
+		log.Printf("shutdown signal received")
+	case err := <-serveErr:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("serve: %v", err)
+		}
+		return
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := httpServer.Shutdown(shutdownCtx); err != nil {
+		log.Printf("http shutdown: %v", err)
+	}
+	log.Printf("shutdown complete")
 }

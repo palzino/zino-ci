@@ -55,6 +55,8 @@ server:
 auth:
   webhook_header: X-Test
   webhook_token_env: TEST_TOKEN
+database:
+  url: postgres://zinohub:password@127.0.0.1:5432/zino-ci?sslmode=disable
 hosts:
   h1:
     address: 127.0.0.1
@@ -96,6 +98,8 @@ server:
 auth:
   webhook_header: X-Test
   webhook_token_env: TEST_TOKEN
+database:
+  url: postgres://zinohub:password@127.0.0.1:5432/zino-ci?sslmode=disable
 hosts:
   h1:
     address: 127.0.0.1

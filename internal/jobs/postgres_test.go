@@ -1,0 +1,184 @@
+package jobs
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func liveDatabaseURL(t *testing.T) string {
+	t.Helper()
+	if u := os.Getenv("ZINO_CI_TEST_DATABASE_URL"); u != "" {
+		return u
+	}
+	return "postgres://zinohub:password123!@192.168.0.33:5432/zino-ci?sslmode=false"
+}
+
+func openLiveStore(t *testing.T) *PostgresStore {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	// Bypass NewStore import/reclaim side effects: migrate+open only.
+	if err := applyMigrations(ctx, liveDatabaseURL(t)); err != nil {
+		t.Skipf("postgres unavailable: %v", err)
+	}
+	db, err := openDB(ctx, liveDatabaseURL(t))
+	if err != nil {
+		t.Skipf("postgres unavailable: %v", err)
+	}
+	store := &PostgresStore{db: db}
+	t.Cleanup(func() { _ = store.Close() })
+	return store
+}
+
+func TestPostgresUpdateRejectsCancelledContext(t *testing.T) {
+	store := openLiveStore(t)
+	ctx := context.Background()
+
+	job, err := store.Create(ctx, Job{
+		Trigger: "test",
+		Repo:    "zino-ci",
+		Ref:     "main",
+		Status:  StatusPlanned,
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = store.db.ExecContext(context.Background(), `DELETE FROM jobs WHERE id = $1`, job.ID)
+	})
+
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := store.Update(cancelled, job.ID, func(job *Job) error {
+		job.Status = StatusRunning
+		return nil
+	}); err == nil {
+		t.Fatal("Update with cancelled ctx: want error")
+	}
+
+	got, ok, err := store.Get(ctx, job.ID)
+	if err != nil || !ok {
+		t.Fatalf("Get: ok=%v err=%v", ok, err)
+	}
+	if got.Status != StatusPlanned {
+		t.Fatalf("status = %q, want planned (cancelled update must not apply)", got.Status)
+	}
+}
+
+func TestPostgresReclaimSelfDeployAndOthers(t *testing.T) {
+	store := openLiveStore(t)
+	ctx := context.Background()
+
+	selfJob, err := store.Create(ctx, Job{
+		Trigger: "test",
+		Repo:    "zino-ci",
+		Ref:     "main",
+		Status:  StatusRunning,
+		Targets: []string{SelfDeployTarget},
+	})
+	if err != nil {
+		t.Fatalf("Create self: %v", err)
+	}
+	otherJob, err := store.Create(ctx, Job{
+		Trigger: "test",
+		Repo:    "obs",
+		Ref:     "main",
+		Status:  StatusRunning,
+		Targets: []string{"obs"},
+	})
+	if err != nil {
+		t.Fatalf("Create other: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = store.db.ExecContext(context.Background(), `DELETE FROM jobs WHERE id = $1 OR id = $2`, selfJob.ID, otherJob.ID)
+	})
+
+	if err := store.reclaimStaleJobs(ctx); err != nil {
+		t.Fatalf("reclaimStaleJobs: %v", err)
+	}
+
+	selfGot, ok, err := store.Get(ctx, selfJob.ID)
+	if err != nil || !ok {
+		t.Fatalf("Get self: ok=%v err=%v", ok, err)
+	}
+	if selfGot.Status != StatusSucceeded || selfGot.Message != "assumed succeeded after self-restart" {
+		t.Fatalf("self job status=%q message=%q", selfGot.Status, selfGot.Message)
+	}
+
+	otherGot, ok, err := store.Get(ctx, otherJob.ID)
+	if err != nil || !ok {
+		t.Fatalf("Get other: ok=%v err=%v", ok, err)
+	}
+	if otherGot.Status != StatusFailed || otherGot.Message != "interrupted by process restart" {
+		t.Fatalf("other job status=%q message=%q", otherGot.Status, otherGot.Message)
+	}
+}
+
+func TestPostgresImportWhenEmptyAndSkipWhenNonEmpty(t *testing.T) {
+	store := openLiveStore(t)
+	ctx := context.Background()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "jobs.json")
+	now := time.Now().UTC()
+	payload, err := json.Marshal([]Job{{
+		ID:        "import-test-1",
+		Trigger:   "import",
+		Repo:      "zino-ci",
+		Ref:       "main",
+		Status:    StatusSucceeded,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if err := os.WriteFile(path, payload, 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	// Ensure empty table for this test — only safe if we can use a transaction
+	// scoped cleanup. Import requires COUNT(*)==0 globally, so skip if table has rows.
+	var count int
+	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs`).Scan(&count); err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if count > 0 {
+		t.Skip("jobs table not empty; cannot exercise import-when-empty path")
+	}
+
+	if err := store.importJSONIfEmpty(ctx, path); err != nil {
+		t.Fatalf("importJSONIfEmpty: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = store.db.ExecContext(context.Background(), `DELETE FROM jobs WHERE id = $1`, "import-test-1")
+	})
+
+	got, ok, err := store.Get(ctx, "import-test-1")
+	if err != nil || !ok {
+		t.Fatalf("Get imported: ok=%v err=%v", ok, err)
+	}
+	if got.Repo != "zino-ci" {
+		t.Fatalf("imported repo = %q", got.Repo)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		// Rename may warn-and-continue; either archived or left in place is OK after commit.
+		if err != nil {
+			t.Fatalf("stat source: %v", err)
+		}
+	}
+
+	// Second import with another file must no-op (table non-empty).
+	path2 := filepath.Join(dir, "jobs2.json")
+	if err := os.WriteFile(path2, payload, 0o644); err != nil {
+		t.Fatalf("WriteFile path2: %v", err)
+	}
+	if err := store.importJSONIfEmpty(ctx, path2); err != nil {
+		t.Fatalf("second importJSONIfEmpty: %v", err)
+	}
+}

@@ -36,7 +36,7 @@ nohup sh -c 'sleep 2 && rc-service zino-ci restart' &
 
 `post_wait_http` polls `http://127.0.0.1:8080/healthz` after restart.
 
-**Known limitation:** Job may show `running` if the process dies before marking `succeeded` — service still comes back. Acceptable for v1.
+**Restart reclaim:** On boot, jobs still `planned`/`running` whose targets include `zino-ci` are marked `succeeded` (`assumed succeeded after self-restart`). Other in-flight jobs are marked `failed` (`interrupted by process restart`).
 
 ---
 

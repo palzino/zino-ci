@@ -23,7 +23,7 @@ import (
 
 type Server struct {
 	runtime    *config.Runtime
-	jobStore   *jobs.Store
+	jobStore   jobs.Store
 	executor   executor
 	mux        *http.ServeMux
 	indexTmpl  *template.Template
@@ -80,7 +80,7 @@ func enrichJobs(items []jobs.Job) []jobView {
 	return views
 }
 
-func NewServer(runtime *config.Runtime, jobStore *jobs.Store, exec executor) *Server {
+func NewServer(runtime *config.Runtime, jobStore jobs.Store, exec executor) *Server {
 	funcs := template.FuncMap{
 		"formatTime":   formatTime,
 		"relativeTime": relativeTime,
@@ -119,12 +119,28 @@ func (s *Server) routes() {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	// Unauthenticated liveness probe for deploy post-wait checks and agents.
+	// Unauthenticated probe for deploy post-wait checks and agents.
+	// Includes a DB ping so readiness fails when Postgres is unreachable.
 	snapshot := s.runtime.Snapshot()
 	uptime := time.Since(s.startedAt).Round(time.Second)
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":           "ok",
+	jobsCheck := "ok"
+	status := "ok"
+	code := http.StatusOK
+	pingCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if err := s.jobStore.Ping(pingCtx); err != nil {
+		jobsCheck = "error"
+		status = "degraded"
+		code = http.StatusServiceUnavailable
+		logger.Log.WarnContext(r.Context(), "health_jobs_ping_failed",
+			"module", "api",
+			"error", err,
+		)
+	}
+
+	writeJSON(w, code, map[string]any{
+		"status":           status,
 		"service":          snapshot.Config.Observability.ServiceName,
 		"version":          snapshot.Config.Observability.ServiceVersion,
 		"environment":      snapshot.Config.Observability.Environment,
@@ -132,13 +148,17 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"uptime_seconds":   int(uptime.Seconds()),
 		"checks": map[string]string{
 			"config": "ok",
-			"jobs":   "ok",
+			"jobs":   jobsCheck,
 		},
 	})
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
-	jobsList := s.jobStore.List()
+	jobsList, err := s.jobStore.List(r.Context())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	view := indexView{
 		GeneratedAt: time.Now().UTC(),
 		Stats:       buildStats(jobsList),
@@ -153,12 +173,21 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleJobsAPI(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, enrichJobs(s.jobStore.List()))
+	jobsList, err := s.jobStore.List(r.Context())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, enrichJobs(jobsList))
 }
 
 func (s *Server) handleJobDetail(w http.ResponseWriter, r *http.Request) {
 	jobID := r.PathValue("id")
-	job, ok := s.jobStore.Get(jobID)
+	job, ok, err := s.jobStore.Get(r.Context(), jobID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	if !ok {
 		http.NotFound(w, r)
 		return
@@ -177,7 +206,11 @@ func (s *Server) handleJobDetail(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleJobAPI(w http.ResponseWriter, r *http.Request) {
 	jobID := r.PathValue("id")
-	job, ok := s.jobStore.Get(jobID)
+	job, ok, err := s.jobStore.Get(r.Context(), jobID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	if !ok {
 		http.NotFound(w, r)
 		return
@@ -237,7 +270,7 @@ func (s *Server) handleGiteaWebhook(w http.ResponseWriter, r *http.Request) {
 		span.SetStatus(codes.Error, err.Error())
 		carrier := propagation.MapCarrier{}
 		otel.GetTextMapPropagator().Inject(ctx, carrier)
-		rejectedJob, storeErr := s.jobStore.Create(jobs.Job{
+		rejectedJob, storeErr := s.jobStore.Create(ctx, jobs.Job{
 			Trigger:      "gitea-push",
 			Repo:         repoName,
 			Ref:          ref,
@@ -287,7 +320,7 @@ func (s *Server) handleGiteaWebhook(w http.ResponseWriter, r *http.Request) {
 
 	carrier := propagation.MapCarrier{}
 	otel.GetTextMapPropagator().Inject(ctx, carrier)
-	job, err := s.jobStore.Create(jobs.Job{
+	job, err := s.jobStore.Create(ctx, jobs.Job{
 		Trigger:       "gitea-push",
 		Repo:          plan.RepoName,
 		Ref:           plan.Ref,
@@ -1054,7 +1087,7 @@ const indexTemplate = `<!doctype html>
     </section>
 
     <section class="panel-grid">
-      <article class="panel data-panel"><span class="label">total jobs</span><strong>{{.Stats.Total}}</strong><small>persistent entries in jobs.json</small></article>
+      <article class="panel data-panel"><span class="label">total jobs</span><strong>{{.Stats.Total}}</strong><small>persistent entries in postgres</small></article>
       <article class="panel data-panel"><span class="label">planned</span><strong>{{.Stats.Planned}}</strong><small>accepted and queued</small></article>
       <article class="panel data-panel"><span class="label">running</span><strong>{{.Stats.Running}}</strong><small>active on remote hosts</small></article>
       <article class="panel data-panel"><span class="label">succeeded</span><strong>{{.Stats.Succeeded}}</strong><small>completed without step failure</small></article>

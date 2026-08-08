@@ -17,7 +17,7 @@ It is a config-driven control plane for a fixed set of known services and hosts.
 - The service has no host agents.
 - Config is loaded from `config.yml`.
 - Config can now be hot reloaded from an authenticated endpoint.
-- Job history is stored in `.data/jobs.json`.
+- Job history is stored in Postgres (`database.url` in `config.yml`).
 - Auth is a shared token carried in the `Authorization` header.
 
 ## What Is Implemented Today
@@ -141,11 +141,16 @@ Executor behavior summary:
 
 ### Job history and step logging
 
-Persistence is implemented with a file-backed store.
+Persistence is implemented with a Postgres-backed store (`database.url`).
 
-Current file:
+Schema:
 
-- `.data/jobs.json`
+- `migrations/000001_jobs.up.sql` (applied on boot via golang-migrate)
+
+On boot:
+
+- One-shot import from `.data/jobs.json` if the `jobs` table is empty (then renamed to `.data/jobs.json.migrated`)
+- Stale `planned`/`running` jobs with target `zino-ci` → `succeeded`; other in-flight jobs → `failed`
 
 Job states implemented:
 
@@ -292,7 +297,7 @@ As of today, the config models:
 11. Matching targets for that checkout execute.
 12. Each step appends output into the job record.
 13. Job finishes as `succeeded` or `failed`.
-14. UI and JSON APIs reflect current state from `.data/jobs.json`.
+14. UI and JSON APIs reflect current state from Postgres.
 
 ## How To Run It
 

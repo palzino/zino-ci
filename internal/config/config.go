@@ -24,6 +24,7 @@ type Config struct {
 	Auth          AuthConfig              `yaml:"auth"`
 	Observability ObservabilityConfig     `yaml:"obs"`
 	Email         EmailConfig             `yaml:"email"`
+	Database      DatabaseConfig          `yaml:"database"`
 	Hosts         map[string]Host         `yaml:"hosts"`
 	Repos         map[string]Repo         `yaml:"repos"`
 	Checkouts     map[string]Checkout     `yaml:"checkouts"`
@@ -57,6 +58,10 @@ type EmailConfig struct {
 	Password string `yaml:"password"`
 	From     string `yaml:"from"`
 	To       string `yaml:"to"`
+}
+
+type DatabaseConfig struct {
+	URL string `yaml:"url"`
 }
 
 type Host struct {
@@ -274,6 +279,10 @@ func (c *Config) Validate() error {
 
 	if strings.TrimSpace(c.Auth.WebhookTokenEnv) == "" {
 		problems = append(problems, "auth.webhook_token_env is required")
+	}
+
+	if strings.TrimSpace(c.Database.URL) == "" {
+		problems = append(problems, "database.url is required")
 	}
 
 	if c.Observability.TraceSampleRate < 0 || c.Observability.TraceSampleRate > 1 {

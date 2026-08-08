@@ -73,12 +73,9 @@ func TestEngineRunsOpenRCBuildJobToSuccess(t *testing.T) {
 	hooks := newZinoHubHookServer(t, runtimeCfg.Snapshot().Config)
 	defer hooks.Close()
 
-	store, err := jobs.NewStore(filepath.Join(t.TempDir(), "jobs.json"))
-	if err != nil {
-		t.Fatalf("jobs.NewStore() error = %v", err)
-	}
+	store := jobs.NewMemoryStore()
 
-	job, err := store.Create(jobs.Job{
+	job, err := store.Create(context.Background(), jobs.Job{
 		Trigger:   "gitea-push",
 		Repo:      "ZinoHub",
 		Ref:       "main",
@@ -103,7 +100,10 @@ func TestEngineRunsOpenRCBuildJobToSuccess(t *testing.T) {
 		ChangedPaths: []string{"zinohub/main.go"},
 	}, withZeroStopRecoverySleep(runtimeCfg.Snapshot().Config, "zinohub"))
 
-	got, ok := store.Get(job.ID)
+	got, ok, err := store.Get(context.Background(), job.ID)
+	if err != nil {
+		t.Fatalf("store.Get() error = %v", err)
+	}
 	if !ok {
 		t.Fatalf("job %q missing after run", job.ID)
 	}
@@ -134,12 +134,9 @@ func TestEngineRecoversOpenRCStopFailure(t *testing.T) {
 	hooks := newZinoHubHookServer(t, runtimeCfg.Snapshot().Config)
 	defer hooks.Close()
 
-	store, err := jobs.NewStore(filepath.Join(t.TempDir(), "jobs.json"))
-	if err != nil {
-		t.Fatalf("jobs.NewStore() error = %v", err)
-	}
+	store := jobs.NewMemoryStore()
 
-	job, err := store.Create(jobs.Job{
+	job, err := store.Create(context.Background(), jobs.Job{
 		Trigger:   "gitea-push",
 		Repo:      "ZinoHub",
 		Ref:       "main",
@@ -168,7 +165,10 @@ func TestEngineRecoversOpenRCStopFailure(t *testing.T) {
 		ChangedPaths: []string{"zinohub/main.go"},
 	}, withZeroStopRecoverySleep(runtimeCfg.Snapshot().Config, "zinohub"))
 
-	got, ok := store.Get(job.ID)
+	got, ok, err := store.Get(context.Background(), job.ID)
+	if err != nil {
+		t.Fatalf("store.Get() error = %v", err)
+	}
 	if !ok {
 		t.Fatalf("job %q missing after run", job.ID)
 	}
@@ -207,12 +207,9 @@ func TestEngineMarksJobFailedWhenCommandFails(t *testing.T) {
 	hooks := newZinoHubHookServer(t, runtimeCfg.Snapshot().Config)
 	defer hooks.Close()
 
-	store, err := jobs.NewStore(filepath.Join(t.TempDir(), "jobs.json"))
-	if err != nil {
-		t.Fatalf("jobs.NewStore() error = %v", err)
-	}
+	store := jobs.NewMemoryStore()
 
-	job, err := store.Create(jobs.Job{
+	job, err := store.Create(context.Background(), jobs.Job{
 		Trigger:   "gitea-push",
 		Repo:      "ZinoHub",
 		Ref:       "main",
@@ -241,7 +238,10 @@ func TestEngineMarksJobFailedWhenCommandFails(t *testing.T) {
 		ChangedPaths: []string{"zinohub/main.go"},
 	}, withZeroStopRecoverySleep(runtimeCfg.Snapshot().Config, "zinohub"))
 
-	got, ok := store.Get(job.ID)
+	got, ok, err := store.Get(context.Background(), job.ID)
+	if err != nil {
+		t.Fatalf("store.Get() error = %v", err)
+	}
 	if !ok {
 		t.Fatalf("job %q missing after run", job.ID)
 	}
@@ -284,12 +284,9 @@ func TestEngineContinuesIndependentTargetsAfterFailure(t *testing.T) {
 	hooks := newZinoHubHookServer(t, runtimeCfg.Snapshot().Config)
 	defer hooks.Close()
 
-	store, err := jobs.NewStore(filepath.Join(t.TempDir(), "jobs.json"))
-	if err != nil {
-		t.Fatalf("jobs.NewStore() error = %v", err)
-	}
+	store := jobs.NewMemoryStore()
 
-	job, err := store.Create(jobs.Job{
+	job, err := store.Create(context.Background(), jobs.Job{
 		Trigger:   "gitea-push",
 		Repo:      "ZinoHub",
 		Ref:       "main",
@@ -317,7 +314,10 @@ func TestEngineContinuesIndependentTargetsAfterFailure(t *testing.T) {
 		Checkouts: []string{"zinohub-alpine", "zinohub-ubuntu"},
 	}, withZeroStopRecoverySleep(runtimeCfg.Snapshot().Config, "zinohub"))
 
-	got, ok := store.Get(job.ID)
+	got, ok, err := store.Get(context.Background(), job.ID)
+	if err != nil {
+		t.Fatalf("store.Get() error = %v", err)
+	}
 	if !ok {
 		t.Fatalf("job %q missing after run", job.ID)
 	}
@@ -362,12 +362,9 @@ func TestEngineSkipsGitSyncForCheckoutWithoutSync(t *testing.T) {
 		t.Fatalf("config.LoadRuntime() error = %v", err)
 	}
 
-	store, err := jobs.NewStore(filepath.Join(t.TempDir(), "jobs.json"))
-	if err != nil {
-		t.Fatalf("jobs.NewStore() error = %v", err)
-	}
+	store := jobs.NewMemoryStore()
 
-	job, err := store.Create(jobs.Job{
+	job, err := store.Create(context.Background(), jobs.Job{
 		Trigger:   "gitea-push",
 		Repo:      "marketplays",
 		Ref:       "feature-demo",
@@ -392,7 +389,10 @@ func TestEngineSkipsGitSyncForCheckoutWithoutSync(t *testing.T) {
 		ChangedPaths: []string{"Dockerfile"},
 	}, runtimeCfg.Snapshot().Config)
 
-	got, ok := store.Get(job.ID)
+	got, ok, err := store.Get(context.Background(), job.ID)
+	if err != nil {
+		t.Fatalf("store.Get() error = %v", err)
+	}
 	if !ok {
 		t.Fatalf("job %q missing after run", job.ID)
 	}
@@ -419,12 +419,9 @@ func TestEngineRunsBuildSyncWithoutServiceControl(t *testing.T) {
 		t.Fatalf("config.LoadRuntime() error = %v", err)
 	}
 
-	store, err := jobs.NewStore(filepath.Join(t.TempDir(), "jobs.json"))
-	if err != nil {
-		t.Fatalf("jobs.NewStore() error = %v", err)
-	}
+	store := jobs.NewMemoryStore()
 
-	job, err := store.Create(jobs.Job{
+	job, err := store.Create(context.Background(), jobs.Job{
 		Trigger:   "gitea-push",
 		Repo:      "ZinoHub",
 		Ref:       "main",
@@ -449,7 +446,10 @@ func TestEngineRunsBuildSyncWithoutServiceControl(t *testing.T) {
 		ChangedPaths: []string{"stack/downloading/on-complete-script/main.go"},
 	}, runtimeCfg.Snapshot().Config)
 
-	got, ok := store.Get(job.ID)
+	got, ok, err := store.Get(context.Background(), job.ID)
+	if err != nil {
+		t.Fatalf("store.Get() error = %v", err)
+	}
 	if !ok {
 		t.Fatalf("job %q missing after run", job.ID)
 	}
@@ -483,6 +483,78 @@ type zinoHubHookServer struct {
 	*httptest.Server
 	disableCount int
 	enableCount  int
+}
+
+type cancelRejectingStore struct {
+	*jobs.MemoryStore
+	rejectedCancelled int
+}
+
+func (s *cancelRejectingStore) Update(ctx context.Context, id string, mutate func(*jobs.Job) error) (jobs.Job, error) {
+	if err := ctx.Err(); err != nil {
+		s.rejectedCancelled++
+		return jobs.Job{}, err
+	}
+	return s.MemoryStore.Update(ctx, id, mutate)
+}
+
+type blockingRemote struct {
+	started chan struct{}
+}
+
+func (b *blockingRemote) Run(ctx context.Context, host config.Host, workdir, command string) (string, error) {
+	select {
+	case <-b.started:
+	default:
+		close(b.started)
+	}
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+
+func TestEnginePersistsFailureAfterTimeout(t *testing.T) {
+	t.Setenv("ZINO_DEPLOY_TOKEN", "test-token")
+
+	runtimeCfg, err := config.LoadRuntime(filepath.Join("..", "..", "config.yml"))
+	if err != nil {
+		t.Fatalf("config.LoadRuntime() error = %v", err)
+	}
+
+	store := &cancelRejectingStore{MemoryStore: jobs.NewMemoryStore()}
+	job, err := store.Create(context.Background(), jobs.Job{
+		Trigger:   "gitea-push",
+		Repo:      "obs",
+		Ref:       "main",
+		Status:    jobs.StatusPlanned,
+		Targets:   []string{"obs-prometheus"},
+		Checkouts: []string{"obs-stack"},
+	})
+	if err != nil {
+		t.Fatalf("store.Create() error = %v", err)
+	}
+
+	remote := &blockingRemote{started: make(chan struct{})}
+	engine := NewEngine(runtimeCfg, store, remote)
+	engine.timeout = 100 * time.Millisecond
+
+	engine.run(job.ID, planner.Plan{
+		RepoKey:   "obs",
+		RepoName:  "obs",
+		Ref:       "main",
+		Targets:   []string{"obs-prometheus"},
+		Checkouts: []string{"obs-stack"},
+	}, runtimeCfg.Snapshot().Config)
+
+	got, ok, err := store.Get(context.Background(), job.ID)
+	if err != nil {
+		t.Fatalf("store.Get() error = %v", err)
+	}
+	if !ok {
+		t.Fatal("job missing after timeout")
+	}
+	if got.Status != jobs.StatusFailed {
+		t.Fatalf("status = %q, want failed (terminal persist must outlive deploy ctx)", got.Status)
+	}
 }
 
 func newZinoHubHookServer(t *testing.T, cfg *config.Config) *zinoHubHookServer {

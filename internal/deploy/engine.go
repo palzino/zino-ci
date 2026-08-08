@@ -31,7 +31,7 @@ const maxFailureOutputLength = 4000
 
 type Engine struct {
 	runtime *config.Runtime
-	store   *jobs.Store
+	store   jobs.Store
 	remote  RemoteRunner
 	http    *http.Client
 	locks   *keyedLocks
@@ -46,7 +46,7 @@ type RemoteRunner interface {
 	Run(ctx context.Context, host config.Host, workdir, command string) (string, error)
 }
 
-func NewEngine(runtime *config.Runtime, store *jobs.Store, remote RemoteRunner) *Engine {
+func NewEngine(runtime *config.Runtime, store jobs.Store, remote RemoteRunner) *Engine {
 	return &Engine{
 		runtime: runtime,
 		store:   store,
@@ -108,7 +108,7 @@ func (e *Engine) runWithParent(parent context.Context, jobID string, plan planne
 				"stack", string(debug.Stack()),
 			)
 			if jobStarted {
-				_, _ = e.store.Update(jobID, func(job *jobs.Job) error {
+				_, _ = e.persistJob(ctx, jobID, func(job *jobs.Job) error {
 					job.Status = jobs.StatusFailed
 					job.Message = fmt.Sprintf("panic: %v", r)
 					job.ExecutionEndedAt = time.Now().UTC()
@@ -121,7 +121,7 @@ func (e *Engine) runWithParent(parent context.Context, jobID string, plan planne
 			span.SetStatus(codes.Error, err.Error())
 		}
 	}()
-	if _, err := e.store.Update(jobID, func(job *jobs.Job) error {
+	if _, err := e.store.Update(ctx, jobID, func(job *jobs.Job) error {
 		job.Status = jobs.StatusRunning
 		job.Message = "execution started"
 		job.ExecutionStartedAt = startedAt
@@ -149,7 +149,7 @@ func (e *Engine) runWithParent(parent context.Context, jobID string, plan planne
 	)
 
 	if err := e.execute(ctx, jobID, plan, cfg); err != nil {
-		_, _ = e.store.Update(jobID, func(job *jobs.Job) error {
+		_, _ = e.persistJob(ctx, jobID, func(job *jobs.Job) error {
 			job.Status = jobs.StatusFailed
 			job.Message = err.Error()
 			job.ExecutionEndedAt = time.Now().UTC()
@@ -179,7 +179,7 @@ func (e *Engine) runWithParent(parent context.Context, jobID string, plan planne
 		return
 	}
 
-	_, _ = e.store.Update(jobID, func(job *jobs.Job) error {
+	_, _ = e.persistJob(ctx, jobID, func(job *jobs.Job) error {
 		job.Status = jobs.StatusSucceeded
 		job.Message = "deployment completed"
 		job.ExecutionEndedAt = time.Now().UTC()
@@ -195,6 +195,13 @@ func (e *Engine) runWithParent(parent context.Context, jobID string, plan planne
 		"git_after", plan.After,
 		"targets", plan.Targets,
 	)
+}
+
+// persistJob writes terminal job state using a context that outlives deploy cancellation/timeouts.
+func (e *Engine) persistJob(ctx context.Context, jobID string, mutate func(*jobs.Job) error) (jobs.Job, error) {
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	return e.store.Update(persistCtx, jobID, mutate)
 }
 
 func (e *Engine) execute(ctx context.Context, jobID string, plan planner.Plan, cfg *config.Config) error {
@@ -797,7 +804,7 @@ func (e *Engine) recordLocalStep(ctx context.Context, jobID, repo, scope, target
 		StartedAt:  startedAt,
 		FinishedAt: finishedAt,
 	}
-	_, updateErr := e.store.Update(jobID, func(job *jobs.Job) error {
+	_, updateErr := e.store.Update(ctx, jobID, func(job *jobs.Job) error {
 		job.Steps = append(job.Steps, step)
 		if status == jobs.StepFailed {
 			job.Message = fmt.Sprintf("%s failed", stepName)
@@ -890,7 +897,7 @@ func (e *Engine) runStep(ctx context.Context, jobID, repo, scope, target, checko
 		}
 	}
 
-	_, updateErr := e.store.Update(jobID, func(job *jobs.Job) error {
+	_, updateErr := e.store.Update(ctx, jobID, func(job *jobs.Job) error {
 		job.Steps = append(job.Steps, step)
 		if err != nil {
 			job.Message = fmt.Sprintf("%s failed", stepName)

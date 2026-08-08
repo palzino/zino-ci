@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -22,10 +23,7 @@ func TestHealthReturnsServiceStatus(t *testing.T) {
 		t.Fatalf("config.LoadRuntime() error = %v", err)
 	}
 
-	store, err := jobs.NewStore(filepath.Join(t.TempDir(), "jobs.json"))
-	if err != nil {
-		t.Fatalf("jobs.NewStore() error = %v", err)
-	}
+	store := jobs.NewMemoryStore()
 
 	server := NewServer(runtimeCfg, store, nil)
 
@@ -64,6 +62,9 @@ func TestHealthReturnsServiceStatus(t *testing.T) {
 			if !ok || checks["config"] != "ok" {
 				t.Fatalf("expected checks.config=ok in payload %#v", payload)
 			}
+			if checks["jobs"] != "ok" {
+				t.Fatalf("expected checks.jobs=ok in payload %#v", payload)
+			}
 		})
 	}
 }
@@ -76,14 +77,11 @@ func TestWebhookCreatesPlannedJob(t *testing.T) {
 		t.Fatalf("config.LoadRuntime() error = %v", err)
 	}
 
-	store, err := jobs.NewStore(filepath.Join(t.TempDir(), "jobs.json"))
-	if err != nil {
-		t.Fatalf("jobs.NewStore() error = %v", err)
-	}
+	store := jobs.NewMemoryStore()
 
 	server := NewServer(runtimeCfg, store, nil)
 	body := map[string]any{
-		"ref": "refs/heads/main",
+		"ref": "refs/heads/main-release",
 		"repository": map[string]any{
 			"name": "ZinoHub",
 		},
@@ -110,7 +108,10 @@ func TestWebhookCreatesPlannedJob(t *testing.T) {
 		t.Fatalf("unexpected status %d body=%s", rec.Code, rec.Body.String())
 	}
 
-	items := store.List()
+	items, err := store.List(context.Background())
+	if err != nil {
+		t.Fatalf("store.List() error = %v", err)
+	}
 	if len(items) != 1 {
 		t.Fatalf("expected 1 job, got %d", len(items))
 	}
@@ -132,12 +133,9 @@ func TestDashboardRendersStoredJobs(t *testing.T) {
 		t.Fatalf("config.LoadRuntime() error = %v", err)
 	}
 
-	store, err := jobs.NewStore(filepath.Join(t.TempDir(), "jobs.json"))
-	if err != nil {
-		t.Fatalf("jobs.NewStore() error = %v", err)
-	}
+	store := jobs.NewMemoryStore()
 
-	if _, err := store.Create(jobs.Job{
+	if _, err := store.Create(context.Background(), jobs.Job{
 		Trigger: "gitea-push",
 		Repo:    "ZinoHub",
 		Ref:     "main",
@@ -176,6 +174,8 @@ auth:
   webhook_header: Authorization
   webhook_token_env: TEST_TOKEN
   webhook_token_prefix: Bearer
+database:
+  url: postgres://zinohub:password@127.0.0.1:5432/zino-ci?sslmode=disable
 hosts:
   h1:
     address: 127.0.0.1
@@ -208,10 +208,7 @@ targets:
 		t.Fatalf("config.LoadRuntime() error = %v", err)
 	}
 
-	store, err := jobs.NewStore(filepath.Join(t.TempDir(), "jobs.json"))
-	if err != nil {
-		t.Fatalf("jobs.NewStore() error = %v", err)
-	}
+	store := jobs.NewMemoryStore()
 
 	server := NewServer(runtimeCfg, store, nil)
 

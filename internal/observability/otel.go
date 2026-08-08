@@ -26,6 +26,7 @@ var (
 const (
 	TracerAPI    = "zino-ci/api"
 	TracerDeploy = "zino-ci/deploy"
+	TracerDB     = "zino-ci/db"
 	MeterName    = "zino-ci"
 )
 

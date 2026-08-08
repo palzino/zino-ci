@@ -22,6 +22,9 @@ email:
   from: email@palvir.dev
   to: emails@palvir.dev
 
+database:
+  url: postgres://zinohub:password123!@192.168.0.33:5432/zino-ci?sslmode=false
+
 hosts:
   external-docker-host:
     address: 192.168.1.16

@@ -146,7 +146,7 @@ Wait hooks support `expect_json_bool` for a top-level boolean response field, su
 flowchart LR
   A["Git Provider / CI"] --> B["zino-ci API"]
   B --> C["Planner"]
-  C --> D["Job Store (.data/jobs.json)"]
+  C --> D["Job Store (Postgres)"]
   C --> E["Execution Engine"]
   E --> F["SSH"]
   F --> G["Docker Host"]
@@ -186,9 +186,9 @@ internal/api           HTTP handlers and server-rendered UI
 internal/config        Config loading and validation
 internal/planner       Repo/ref/path matching
 internal/deploy        Execution engine and SSH runner
-internal/jobs          File-backed job store
-config.yml             Runtime inventory and deployment config
-.data/jobs.json        Local persisted job history
+internal/jobs          Postgres-backed job store
+migrations/            Versioned SQL schema for the job store
+config.yml             Runtime inventory and deployment config (includes database.url)
 ```
 
 ## Quick start
@@ -197,7 +197,7 @@ Requirements:
 
 - Go 1.24+
 - SSH access from the `zino-ci` VM to all managed hosts
-- a configured `config.yml`
+- a configured `config.yml` including `database.url` (Postgres)
 - `ZINO_DEPLOY_TOKEN` set in the environment
 
 Validate the config:
