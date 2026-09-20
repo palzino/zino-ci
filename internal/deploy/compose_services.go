@@ -164,13 +164,16 @@ func composeConfigServicesCommand(composeFile string) string {
 	return fmt.Sprintf("docker compose -f %s config --services 2>/dev/null", shellQuote(composeFile))
 }
 
-func composeUpCommand(composeFile string, services []string, removeOrphans bool) string {
+func composeUpCommand(composeFile string, services []string, removeOrphans, pull bool) string {
 	var b strings.Builder
 	b.WriteString("docker compose -f ")
 	b.WriteString(shellQuote(composeFile))
 	b.WriteString(" up -d")
 	if removeOrphans {
 		b.WriteString(" --remove-orphans")
+	}
+	if pull {
+		b.WriteString(" --pull always")
 	}
 	if len(services) > 0 {
 		b.WriteByte(' ')

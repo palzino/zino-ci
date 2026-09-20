@@ -62,8 +62,8 @@ func TestPlanGiteaPushIgnoresMarkdownUpdatesAndMoves(t *testing.T) {
 	}
 
 	cases := []struct {
-		name    string
-		commit  GiteaCommit
+		name   string
+		commit GiteaCommit
 	}{
 		{
 			name:   "modified nested markdown",
@@ -170,6 +170,54 @@ func TestPlanGiteaPushMatchesObsYamlChangesOnMaster(t *testing.T) {
 
 	if len(plan.Targets) != 1 || plan.Targets[0] != "obs-prometheus" {
 		t.Fatalf("unexpected targets: %#v", plan.Targets)
+	}
+}
+
+func TestPlanGiteaPushMatchesObsTelegramAgentOnMaster(t *testing.T) {
+	cfg, err := config.Load(filepath.Join("..", "..", "config.yml"))
+	if err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+
+	plan, err := PlanGiteaPush(cfg, GiteaPushPayload{
+		Ref: "refs/heads/master",
+		Repository: GiteaRepository{
+			Name: "obs",
+		},
+		Commits: []GiteaCommit{
+			{Modified: []string{"telegram-agent/src/foo.ts"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlanGiteaPush() error = %v", err)
+	}
+
+	if len(plan.Targets) != 1 || plan.Targets[0] != "obs-prometheus" {
+		t.Fatalf("unexpected targets: %#v", plan.Targets)
+	}
+}
+
+func TestPlanGiteaPushIgnoresObsTelegramAgentMarkdown(t *testing.T) {
+	cfg, err := config.Load(filepath.Join("..", "..", "config.yml"))
+	if err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+
+	plan, err := PlanGiteaPush(cfg, GiteaPushPayload{
+		Ref: "refs/heads/master",
+		Repository: GiteaRepository{
+			Name: "obs",
+		},
+		Commits: []GiteaCommit{
+			{Modified: []string{"telegram-agent/README.md"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlanGiteaPush() error = %v", err)
+	}
+
+	if len(plan.Targets) != 0 {
+		t.Fatalf("expected markdown-only telegram-agent changes to produce no targets, got %#v", plan.Targets)
 	}
 }
 

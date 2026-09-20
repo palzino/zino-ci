@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -564,7 +565,8 @@ func (e *Engine) executeGitCompose(ctx context.Context, jobID, repo, targetName 
 		return fmt.Errorf("target %s: unknown compose reconcile kind %d", targetName, kind)
 	}
 
-	command := composeUpCommand(target.ComposeFile, desired, removeOrphans)
+	pull := kind == composeReconcileApply && slices.Contains(desired, "telegram-agent")
+	command := composeUpCommand(target.ComposeFile, desired, removeOrphans, pull)
 	span.SetAttributes(
 		attribute.String("compose.reconcile", kind.String()),
 		attribute.StringSlice("compose.services", desired),

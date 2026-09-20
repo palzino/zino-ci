@@ -26,6 +26,12 @@ func TestSelectComposeServices(t *testing.T) {
 			want:         []string{"loki"},
 		},
 		{
+			name:         "telegram-agent only",
+			target:       base,
+			changedPaths: []string{"telegram-agent/src/foo.ts"},
+			want:         []string{"telegram-agent"},
+		},
+		{
 			name:         "multi service",
 			target:       base,
 			changedPaths: []string{"loki/loki-config.yaml", "prometheus/prometheus.yml"},
@@ -38,7 +44,7 @@ func TestSelectComposeServices(t *testing.T) {
 			want: []string{
 				"adguard", "alloy", "cadvisor", "grafana", "loki",
 				"mcp-grafana", "nginx", "pgsql", "prometheus",
-				"proxmox", "qbittorrent-exporter", "tempo",
+				"proxmox", "qbittorrent-exporter", "telegram-agent", "tempo",
 			},
 		},
 		{
@@ -106,6 +112,15 @@ func TestPlanComposeReconcile(t *testing.T) {
 	}
 	assertStrings(t, selected, []string{"loki"})
 
+	kind, selected, err = planComposeReconcile(base, []string{"telegram-agent/src/foo.ts"})
+	if err != nil {
+		t.Fatalf("planComposeReconcile() error = %v", err)
+	}
+	if kind != composeReconcileApply {
+		t.Fatalf("telegram-agent kind = %v, want apply", kind)
+	}
+	assertStrings(t, selected, []string{"telegram-agent"})
+
 	kind, selected, err = planComposeReconcile(base, []string{"docker-compose.yml"})
 	if err != nil {
 		t.Fatalf("planComposeReconcile() error = %v", err)
@@ -153,14 +168,20 @@ func TestParseComposeServicesIgnoresNoise(t *testing.T) {
 func TestComposeUpCommand(t *testing.T) {
 	t.Parallel()
 
-	got := composeUpCommand("docker-compose.yml", []string{"alloy", "loki"}, true)
+	got := composeUpCommand("docker-compose.yml", []string{"alloy", "loki"}, true, false)
 	want := "docker compose -f 'docker-compose.yml' up -d --remove-orphans alloy loki"
 	if got != want {
 		t.Fatalf("composeUpCommand() = %q, want %q", got, want)
 	}
 
-	got = composeUpCommand("docker-compose.yml", []string{"loki"}, false)
+	got = composeUpCommand("docker-compose.yml", []string{"loki"}, false, false)
 	want = "docker compose -f 'docker-compose.yml' up -d loki"
+	if got != want {
+		t.Fatalf("composeUpCommand() = %q, want %q", got, want)
+	}
+
+	got = composeUpCommand("docker-compose.yml", []string{"telegram-agent"}, false, true)
+	want = "docker compose -f 'docker-compose.yml' up -d --pull always telegram-agent"
 	if got != want {
 		t.Fatalf("composeUpCommand() = %q, want %q", got, want)
 	}
@@ -171,7 +192,7 @@ func obsTarget() config.Target {
 		ComposeFile: "docker-compose.yml",
 		AllowedServices: []string{
 			"alloy", "loki", "tempo", "prometheus", "grafana",
-			"mcp-grafana", "proxmox", "nginx", "pgsql",
+			"mcp-grafana", "telegram-agent", "proxmox", "nginx", "pgsql",
 			"qbittorrent-exporter", "adguard", "cadvisor",
 		},
 		IgnorePaths: []string{"**/*.md", "grafana-dashboards/**"},
@@ -179,11 +200,12 @@ func obsTarget() config.Target {
 			"docker-compose.yml",
 		},
 		ServicePaths: map[string][]string{
-			"alloy":      {"alloy/**"},
-			"loki":       {"loki/**"},
-			"tempo":      {"tempo/**"},
-			"prometheus": {"prometheus/**"},
-			"grafana":    {"grafana/**"},
+			"alloy":          {"alloy/**"},
+			"loki":           {"loki/**"},
+			"tempo":          {"tempo/**"},
+			"prometheus":     {"prometheus/**"},
+			"grafana":        {"grafana/**"},
+			"telegram-agent": {"telegram-agent/**"},
 		},
 	}
 }

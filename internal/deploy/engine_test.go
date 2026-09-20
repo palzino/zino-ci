@@ -64,6 +64,7 @@ func obsComposeServicesOutput() string {
 		"prometheus",
 		"grafana",
 		"mcp-grafana",
+		"telegram-agent",
 		"proxmox",
 		"nginx",
 		"pgsql",
@@ -605,6 +606,76 @@ func TestEngineGitComposeSelectsAffectedServices(t *testing.T) {
 	}
 }
 
+func TestEngineGitComposePullsTelegramAgentImage(t *testing.T) {
+	t.Setenv("ZINO_DEPLOY_TOKEN", "test-token")
+
+	runtimeCfg, err := config.LoadRuntime(filepath.Join("..", "..", "config.yml"))
+	if err != nil {
+		t.Fatalf("config.LoadRuntime() error = %v", err)
+	}
+
+	store := jobs.NewMemoryStore()
+	job, err := store.Create(context.Background(), jobs.Job{
+		Trigger:   "gitea-push",
+		Repo:      "obs",
+		Ref:       "main",
+		Status:    jobs.StatusPlanned,
+		Targets:   []string{"obs-prometheus"},
+		Checkouts: []string{"obs-stack"},
+	})
+	if err != nil {
+		t.Fatalf("store.Create() error = %v", err)
+	}
+
+	remote := &fakeRemote{outputs: map[string]string{
+		"config --services": obsComposeServicesOutput(),
+	}}
+	engine := NewEngine(runtimeCfg, store, remote)
+	engine.timeout = 2 * time.Second
+
+	engine.run(job.ID, planner.Plan{
+		RepoKey:      "obs",
+		RepoName:     "obs",
+		Ref:          "main",
+		Targets:      []string{"obs-prometheus"},
+		Checkouts:    []string{"obs-stack"},
+		ChangedPaths: []string{"telegram-agent/src/foo.ts"},
+	}, runtimeCfg.Snapshot().Config)
+
+	got, ok, err := store.Get(context.Background(), job.ID)
+	if err != nil {
+		t.Fatalf("store.Get() error = %v", err)
+	}
+	if !ok {
+		t.Fatal("job missing")
+	}
+	if got.Status != jobs.StatusSucceeded {
+		t.Fatalf("status = %q, want succeeded; message=%q", got.Status, got.Message)
+	}
+
+	var composeCmd string
+	for _, call := range remote.calls {
+		if strings.Contains(call.command, "docker compose") && strings.Contains(call.command, "up -d") {
+			composeCmd = call.command
+			break
+		}
+	}
+	if composeCmd == "" {
+		t.Fatalf("compose up command not found in %#v", remote.calls)
+	}
+	if !strings.Contains(composeCmd, "up -d --pull always telegram-agent") {
+		t.Fatalf("compose command = %q, want telegram-agent apply with --pull always", composeCmd)
+	}
+	if strings.Contains(composeCmd, "--remove-orphans") {
+		t.Fatalf("compose command = %q, path apply must not remove orphans", composeCmd)
+	}
+	for _, service := range []string{"prometheus", "alloy", "grafana", "tempo", "loki"} {
+		if strings.Contains(composeCmd, service) {
+			t.Fatalf("compose command = %q, unexpectedly includes %s", composeCmd, service)
+		}
+	}
+}
+
 func TestEngineGitComposeTopologyRemovesOrphans(t *testing.T) {
 	t.Setenv("ZINO_DEPLOY_TOKEN", "test-token")
 
@@ -629,7 +700,7 @@ func TestEngineGitComposeTopologyRemovesOrphans(t *testing.T) {
 	preServices := obsComposeServicesOutput()
 	postServices := strings.Join([]string{
 		"alloy", "loki", "tempo", "prometheus", "grafana", "mcp-grafana",
-		"proxmox", "nginx", "pgsql", "adguard", "cadvisor",
+		"telegram-agent", "proxmox", "nginx", "pgsql", "adguard", "cadvisor",
 	}, "\n")
 
 	configCalls := 0

@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -42,7 +43,16 @@ func TestLoadCurrentConfig(t *testing.T) {
 	if got := obs.ServicePaths["loki"]; len(got) != 1 || got[0] != "loki/**" {
 		t.Fatalf("unexpected obs-prometheus.service_paths.loki %#v", got)
 	}
-	if len(obs.AllowedServices) < 12 {
+	if got := obs.ServicePaths["telegram-agent"]; len(got) != 1 || got[0] != "telegram-agent/**" {
+		t.Fatalf("unexpected obs-prometheus.service_paths.telegram-agent %#v", got)
+	}
+	if _, mapped := obs.ServicePaths["mcp-grafana"]; mapped {
+		t.Fatal("mcp-grafana should stay allowed without a service_paths mapping")
+	}
+	if !slices.Contains(obs.AllowedServices, "telegram-agent") {
+		t.Fatal("expected telegram-agent in obs-prometheus.allowed_services")
+	}
+	if len(obs.AllowedServices) < 13 {
 		t.Fatalf("expected expanded obs allowed_services, got %d", len(obs.AllowedServices))
 	}
 }

@@ -609,6 +609,7 @@ targets:
       - loki/**
       - prometheus/**
       - tempo/**
+      - telegram-agent/**
     ignore_paths:
       - "**/*.md"
       - grafana-dashboards/**
@@ -622,6 +623,7 @@ targets:
       - prometheus
       - grafana
       - mcp-grafana
+      - telegram-agent
       - proxmox
       - nginx
       - pgsql
@@ -641,6 +643,8 @@ targets:
         - prometheus/**
       grafana:
         - grafana/**
+      telegram-agent:
+        - telegram-agent/**
 
   zino-ci-config:
     checkout: zino-ci-prod
