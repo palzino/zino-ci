@@ -62,6 +62,12 @@ hosts:
     user: root
     capabilities: [git, docker-compose, openrc, script]
 
+  internal-docker-host:
+    address: 192.168.0.145
+    transport: ssh
+    user: root
+    capabilities: [docker-compose]
+
 repos:
   marketplays:
     provider: github
@@ -122,6 +128,12 @@ repos:
     allowed_refs:
       - dev-release
       - uat-release
+      - main-release
+
+  zinodex:
+    provider: gitea
+    name: Zinodex          # webhook repository.name must be exactly "Zinodex"
+    allowed_refs:
       - main-release
 
 checkouts:
@@ -202,6 +214,11 @@ checkouts:
     repo: zino-downloader
     host: ubuntu-qbit
     cwd: /home/nino/prod/zino-downloader
+
+  zinodex-prod:
+    repo: zinodex
+    host: internal-docker-host
+    cwd: /root/zinodex
 
 targets:
   marketplays:
@@ -711,6 +728,17 @@ targets:
         timeout_seconds: 300
         interval_seconds: 5
         request_timeout_seconds: 10
+
+  zinodex:
+    checkout: zinodex-prod
+    executor: docker-compose
+    workdir: /root/zinodex
+    watch_paths:
+      - "**"
+    steps:
+      - docker-compose pull
+      - docker-compose down
+      - docker-compose up -d
 
 rollout_groups:
   zinohub-main:
