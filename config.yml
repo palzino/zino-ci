@@ -219,6 +219,7 @@ checkouts:
     repo: zinodex
     host: internal-docker-host
     cwd: /root/zinodex
+    sync_mode: none
 
 targets:
   marketplays:
