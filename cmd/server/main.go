@@ -18,6 +18,7 @@ import (
 	"zino-ci/internal/deploy"
 	"zino-ci/internal/jobs"
 	"zino-ci/internal/logger"
+	"zino-ci/internal/mcpserver"
 	"zino-ci/internal/observability"
 )
 
@@ -69,6 +70,8 @@ func main() {
 
 	engine := deploy.NewEngine(runtimeCfg, jobStore, deploy.SSHRunner{})
 
+	mcpHandler := mcpserver.Handler(mcpserver.New(jobStore, obs.ServiceVersion, logger.Log))
+
 	log.Printf(
 		"starting zino-ci on %s with %d hosts, %d repos, %d checkouts, %d targets",
 		snapshot.Config.Server.ListenAddress,
@@ -78,7 +81,7 @@ func main() {
 		len(snapshot.Config.Targets),
 	)
 
-	server := api.NewServer(runtimeCfg, jobStore, engine)
+	server := api.NewServer(runtimeCfg, jobStore, engine, mcpHandler)
 	handler := otelhttp.NewHandler(
 		server.Handler(),
 		"zino-ci.http",

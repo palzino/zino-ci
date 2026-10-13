@@ -35,6 +35,7 @@ Many small self-hosted environments end up with deployments spread across:
 - Recorded job history with step-level logs
 - Server-rendered dashboard and job detail pages
 - JSON APIs for jobs and job detail
+- Native MCP server (`/mcp`) so agents can list jobs and inspect their status
 
 ## Path-based rebuilds and deploys
 
@@ -180,13 +181,13 @@ Repos referenced there include: `marketplays`, `Zfit-WorkOut-Planner`, `blogv2`,
 ## Project layout
 
 ```text
-cmd/server             Main HTTP server
+cmd/server             Main HTTP server (web UI, JSON API, webhook ingress, /mcp)
 cmd/validate-config    Config validation CLI
 internal/api           HTTP handlers and server-rendered UI
 internal/config        Config loading and validation
-internal/planner       Repo/ref/path matching
 internal/deploy        Execution engine and SSH runner
 internal/jobs          Postgres-backed job store
+internal/mcpserver     Read-only MCP server for agent access to job history
 migrations/            Versioned SQL schema for the job store
 config.yml             Runtime inventory and deployment config (includes database.url)
 ```
@@ -243,6 +244,26 @@ Webhook ingress:
 - `POST /webhooks/gitea` — accepts any caller that sends a compatible JSON body (name is historical).
 
 Successful webhook handling returns **202 Accepted** with the created job (`planned`, `no-op`, or after persistence of a `rejected`-status job for planner errors, **400** with the stored job). Auth failures return **401**.
+
+### MCP server (agents)
+
+`/mcp` speaks the Model Context Protocol over streamable HTTP (stateless), exposing the job store to agents. It is read-only and unauthenticated, matching the trust model of the JSON read APIs.
+
+Tools:
+
+- `list_jobs` — newest-first job summaries. Optional `status` (`planned`, `running`, `succeeded`, `failed`, `no-op`, `rejected`), exact `repo`, and `limit` (default 25, max 200).
+- `get_job` — one job by `id` with changed paths, targets, rollout groups, timing, and per-step command output.
+
+Wire an agent client (opencode example):
+
+```json
+"mcp": {
+  "zino-ci": {
+    "type": "remote",
+    "url": "http://192.168.0.243:8080/mcp"
+  }
+}
+```
 
 The web UI includes:
 
@@ -508,7 +529,7 @@ Current design assumptions:
 - private or controlled network
 - one central VM
 - SSH key access to known hosts
-- shared token for ingress
+- shared token for ingress (webhook and config reload); read surfaces — dashboard, JSON APIs, and `/mcp` — are unauthenticated
 - callers cannot supply arbitrary commands
 
 This keeps the blast radius smaller than a generic remote command runner, but it is still a privileged internal control plane.

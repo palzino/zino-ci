@@ -26,6 +26,7 @@ type Server struct {
 	jobStore   jobs.Store
 	executor   executor
 	mux        *http.ServeMux
+	mcpHandler http.Handler
 	indexTmpl  *template.Template
 	detailTmpl *template.Template
 	startedAt  time.Time
@@ -80,7 +81,10 @@ func enrichJobs(items []jobs.Job) []jobView {
 	return views
 }
 
-func NewServer(runtime *config.Runtime, jobStore jobs.Store, exec executor) *Server {
+// NewServer builds the HTTP surface. mcpHandler may be nil to serve without
+// the MCP endpoint (tests); in production it is the zino-ci MCP server
+// handler mounted unauthenticated next to the read-only JSON APIs.
+func NewServer(runtime *config.Runtime, jobStore jobs.Store, exec executor, mcpHandler http.Handler) *Server {
 	funcs := template.FuncMap{
 		"formatTime":   formatTime,
 		"relativeTime": relativeTime,
@@ -93,6 +97,7 @@ func NewServer(runtime *config.Runtime, jobStore jobs.Store, exec executor) *Ser
 		runtime:    runtime,
 		jobStore:   jobStore,
 		executor:   exec,
+		mcpHandler: mcpHandler,
 		mux:        http.NewServeMux(),
 		indexTmpl:  template.Must(template.New("index").Funcs(funcs).Parse(indexTemplate)),
 		detailTmpl: template.Must(template.New("detail").Funcs(funcs).Parse(detailTemplate)),
@@ -116,6 +121,13 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/jobs/{id}", s.handleJobAPI)
 	s.mux.HandleFunc("POST /api/config/reload", s.handleConfigReload)
 	s.mux.HandleFunc("POST /webhooks/gitea", s.handleGiteaWebhook)
+	if s.mcpHandler != nil {
+		// Method-scoped to avoid conflicting with the "GET /" catch-all; the
+		// stateless MCP handler answers GET/DELETE with 405 itself.
+		s.mux.Handle("POST /mcp", s.mcpHandler)
+		s.mux.Handle("GET /mcp", s.mcpHandler)
+		s.mux.Handle("DELETE /mcp", s.mcpHandler)
+	}
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {

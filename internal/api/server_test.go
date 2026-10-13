@@ -13,6 +13,7 @@ import (
 
 	"zino-ci/internal/config"
 	"zino-ci/internal/jobs"
+	"zino-ci/internal/mcpserver"
 )
 
 func TestHealthReturnsServiceStatus(t *testing.T) {
@@ -25,7 +26,7 @@ func TestHealthReturnsServiceStatus(t *testing.T) {
 
 	store := jobs.NewMemoryStore()
 
-	server := NewServer(runtimeCfg, store, nil)
+	server := NewServer(runtimeCfg, store, nil, nil)
 
 	for _, path := range []string{"/health", "/healthz"} {
 		t.Run(path, func(t *testing.T) {
@@ -79,7 +80,7 @@ func TestWebhookCreatesPlannedJob(t *testing.T) {
 
 	store := jobs.NewMemoryStore()
 
-	server := NewServer(runtimeCfg, store, nil)
+	server := NewServer(runtimeCfg, store, nil, nil)
 	body := map[string]any{
 		"ref": "refs/heads/main-release",
 		"repository": map[string]any{
@@ -144,7 +145,7 @@ func TestDashboardRendersStoredJobs(t *testing.T) {
 		t.Fatalf("store.Create() error = %v", err)
 	}
 
-	server := NewServer(runtimeCfg, store, nil)
+	server := NewServer(runtimeCfg, store, nil, nil)
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	rec := httptest.NewRecorder()
 
@@ -210,7 +211,7 @@ targets:
 
 	store := jobs.NewMemoryStore()
 
-	server := NewServer(runtimeCfg, store, nil)
+	server := NewServer(runtimeCfg, store, nil, nil)
 
 	if err := os.WriteFile(configPath, []byte("not: [valid"), 0o644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -229,5 +230,28 @@ targets:
 	snapshot := runtimeCfg.Snapshot()
 	if got := len(snapshot.Config.Targets); got != 1 {
 		t.Fatalf("expected runtime to keep last good config, got %d targets", got)
+	}
+}
+
+func TestMCPEndpointRoutedWithoutAuth(t *testing.T) {
+	t.Setenv("ZINO_DEPLOY_TOKEN", "test-token")
+
+	runtimeCfg, err := config.LoadRuntime(filepath.Join("..", "..", "config.yml"))
+	if err != nil {
+		t.Fatalf("config.LoadRuntime() error = %v", err)
+	}
+
+	mcpSrv := mcpserver.New(jobs.NewMemoryStore(), "test", nil)
+	server := NewServer(runtimeCfg, jobs.NewMemoryStore(), nil, mcpserver.Handler(mcpSrv))
+
+	// A bare GET is answered by the MCP handler itself (405: stateless mode
+	// has no session streams), not by routing (404) or auth (401): read-only
+	// and unauthenticated by design.
+	req := httptest.NewRequest(http.MethodGet, "/mcp", nil)
+	rec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 from MCP handler, got %d body=%s", rec.Code, rec.Body.String())
 	}
 }
