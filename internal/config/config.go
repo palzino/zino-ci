@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -19,6 +20,8 @@ var supportedExecutors = map[string]struct{}{
 	"file-sync":      {},
 	"build-sync":     {},
 }
+
+var certbotZone = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$`)
 
 type Config struct {
 	Server        ServerConfig            `yaml:"server"`
@@ -96,30 +99,31 @@ type Checkout struct {
 }
 
 type Target struct {
-	Terraform         *Terraform          `yaml:"terraform"`
-	Checkout          string              `yaml:"checkout"`
-	Executor          string              `yaml:"executor"`
-	Service           string              `yaml:"service"`
-	Workdir           string              `yaml:"workdir"`
-	WatchPaths        []string            `yaml:"watch_paths"`
-	IgnorePaths       []string            `yaml:"ignore_paths"`
-	AllowedRefs       []string            `yaml:"allowed_refs"`
-	Steps             []string            `yaml:"steps"`
-	BuildSteps        []string            `yaml:"build_steps"`
-	DeploySteps       []string            `yaml:"deploy_steps"`
-	ServiceControl    ServiceControl      `yaml:"service_control"`
-	Files             []FileSync          `yaml:"files"`
-	ConfigTestCommand string              `yaml:"config_test_command"`
-	ReloadCommand     string              `yaml:"reload_command"`
-	ComposeFile       string              `yaml:"compose_file"`
-	AllowedServices   []string            `yaml:"allowed_services"`
-	ServicePaths      map[string][]string `yaml:"service_paths"`
-	ImageBuilds       []ImageBuild        `yaml:"image_builds"`
-	ReconcileAllPaths []string            `yaml:"reconcile_all_paths"`
-	PreHTTP           []HTTPAction        `yaml:"pre_http"`
-	PreWaitHTTP       []HTTPWait          `yaml:"pre_wait_http"`
-	PostWaitHTTP      []HTTPWait          `yaml:"post_wait_http"`
-	PostHTTP          []HTTPAction        `yaml:"post_http"`
+	Terraform           *Terraform          `yaml:"terraform"`
+	Checkout            string              `yaml:"checkout"`
+	Executor            string              `yaml:"executor"`
+	Service             string              `yaml:"service"`
+	Workdir             string              `yaml:"workdir"`
+	WatchPaths          []string            `yaml:"watch_paths"`
+	IgnorePaths         []string            `yaml:"ignore_paths"`
+	AllowedRefs         []string            `yaml:"allowed_refs"`
+	Steps               []string            `yaml:"steps"`
+	BuildSteps          []string            `yaml:"build_steps"`
+	DeploySteps         []string            `yaml:"deploy_steps"`
+	ServiceControl      ServiceControl      `yaml:"service_control"`
+	Files               []FileSync          `yaml:"files"`
+	ConfigTestCommand   string              `yaml:"config_test_command"`
+	ReloadCommand       string              `yaml:"reload_command"`
+	CertbotDomainSuffix string              `yaml:"certbot_domain_suffix"`
+	ComposeFile         string              `yaml:"compose_file"`
+	AllowedServices     []string            `yaml:"allowed_services"`
+	ServicePaths        map[string][]string `yaml:"service_paths"`
+	ReconcileAllPaths   []string            `yaml:"reconcile_all_paths"`
+	PreHTTP             []HTTPAction        `yaml:"pre_http"`
+	PreWaitHTTP         []HTTPWait          `yaml:"pre_wait_http"`
+	PostWaitHTTP        []HTTPWait          `yaml:"post_wait_http"`
+	PostHTTP            []HTTPAction        `yaml:"post_http"`
+	ImageBuilds         []ImageBuild        `yaml:"image_builds"`
 }
 
 // ImageBuild builds one allowed Compose service on its checkout host, then
@@ -385,6 +389,9 @@ func (c *Config) Validate() error {
 		if _, ok := c.Checkouts[target.Checkout]; !ok {
 			problems = append(problems, fmt.Sprintf("targets.%s.checkout references unknown checkout %q", name, target.Checkout))
 		}
+		if target.CertbotDomainSuffix != "" && target.Executor != "nginx-git" {
+			problems = append(problems, fmt.Sprintf("targets.%s.certbot_domain_suffix requires nginx-git", name))
+		}
 		if _, ok := supportedExecutors[target.Executor]; !ok {
 			problems = append(problems, fmt.Sprintf("targets.%s.executor %q is not supported", name, target.Executor))
 		}
@@ -419,6 +426,18 @@ func (c *Config) Validate() error {
 			}
 			problems = append(problems, validateGitComposeServicePaths(name, target)...)
 		case "nginx-git":
+			if suffix := target.CertbotDomainSuffix; suffix != "" {
+				valid := certbotZone.MatchString(suffix) && len(suffix) <= 253
+				for label := range strings.SplitSeq(suffix, ".") {
+					valid = valid && len(label) <= 63
+				}
+				if !valid {
+					problems = append(problems, fmt.Sprintf("targets.%s.certbot_domain_suffix must be a DNS zone such as palvir.dev", name))
+				}
+				if !c.Checkouts[target.Checkout].RequiresSync() {
+					problems = append(problems, fmt.Sprintf("targets.%s certbot requires git checkout sync", name))
+				}
+			}
 			if strings.TrimSpace(target.ConfigTestCommand) == "" {
 				problems = append(problems, fmt.Sprintf("targets.%s.config_test_command is required for nginx-git", name))
 			}

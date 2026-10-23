@@ -128,7 +128,7 @@ The `broker-api` target uses Ubuntu + systemd: build in `stack/downloading/downl
 - `systemd-build` — `build_steps`, then `service_control.stop`, `deploy_steps`, then `service_control.start`.
 - `file-sync` — `cp` (and optional `chmod`) for small artifact-style deploys.
 - `build-sync` — `build_steps`, then `cp`/optional `chmod` for built artifacts that are not services.
-- `nginx-git` — `config_test_command` then `reload_command` from the checkout `cwd` (after git sync).
+- `nginx-git` — `config_test_command` then `reload_command` from the checkout `cwd` (after git sync). With `certbot_domain_suffix`, also installs certificates for new service configs and pushes Certbot's config edits back to Git (see below).
 - `git-compose` — after sync, reconciles Compose from checkout `cwd`. `allowed_services` is a permission ceiling. Path hits under `service_paths` do a scoped `up -d` (no orphan prune). Compose-file / `reconcile_all_paths` changes do a topology reconcile: `desired = compose config --services ∩ allowed_services`, then `up -d --remove-orphans <desired>`; removed services are audited on the job and allowlist drift is warned.
 
 ## LAN image builds for Compose
@@ -614,6 +614,33 @@ Current design assumptions:
 
 This keeps the blast radius smaller than a generic remote command runner, but it is still a privileged internal control plane.
 
+## Automatic nginx certificates
+
+The `nginx-reload` target enables `certbot_domain_suffix: palvir.dev`.
+Add a new root-level `.conf` file with an HTTP server block, literal
+`server_name` values under that zone, and the internal upstream. Use one service
+per file; aliases in that file share a certificate. Leave TLS directives to
+Certbot. Files already containing `ssl_certificate` are skipped for issuance.
+Adding aliases to an existing TLS file is not automatically provisioned.
+
+The executor checks nginx, runs noninteractive Certbot with Cloudflare DNS
+validation and the nginx installer, checks nginx again, then reloads. Only
+modifications to tracked root-level `.conf` files can be staged and committed.
+The host pushes a normal, non-forced commit to the deployed branch. The resulting
+webhook may run one more deployment, which skips installed configs and produces
+no further commit. Existing daily Certbot renewals stay in place.
+
+The host needs an existing Certbot account, the Cloudflare DNS plugin and
+credentials/defaults in `/etc/letsencrypt/cli.ini`, and Git credentials with
+write access to the config repository. Certificates, keys, and credentials stay
+outside Git. No commands or domains are accepted from webhook fields.
+
+Before syncing, the executor refuses dirty checkouts, another checked-out
+branch, and local commits absent from the remote branch. If Certbot or a push
+fails, its edits/commit remain on the host and the next deploy stops before
+resetting them. Reconcile and push those changes before retrying; concurrent
+upstream pushes are never overwritten.
+
 ## Current limitations
 
 - No native GitHub webhook signature verification
@@ -624,7 +651,6 @@ This keeps the blast radius smaller than a generic remote command runner, but it
 - No cancellation API
 - In-memory locks only
 - JSON-backed job store, not SQLite
-- `nginx-certbot` automation is not implemented
 - The webhook path name is still `/webhooks/gitea` even when used by non-Gitea callers
 - Host `capabilities` are not enforced by the engine
 
@@ -637,7 +663,6 @@ Likely next improvements:
 - better Git safety and preflight checks
 - filtering/search in the UI
 - optional SQLite persistence if usage grows
-- guarded `nginx-certbot` support
 
 ## Observability
 

@@ -547,6 +547,7 @@ targets:
   nginx-reload:
     checkout: nginx-proxy
     executor: nginx-git
+    certbot_domain_suffix: palvir.dev
     watch_paths:
       - "**"
     config_test_command: nginx -t

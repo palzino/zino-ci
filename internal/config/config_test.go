@@ -57,6 +57,33 @@ func TestLoadCurrentConfig(t *testing.T) {
 	}
 }
 
+func TestCertbotConfigValidation(t *testing.T) {
+	for _, suffix := range []string{"*.palvir.dev", ".palvir.dev", "palvir.dev.", "palvir", "palvir..dev", "PALVIR.DEV", "bad_zone.dev"} {
+		t.Run(suffix, func(t *testing.T) {
+			cfg, err := Load(filepath.Join("..", "..", "config.yml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			target := cfg.Targets["nginx-reload"]
+			target.CertbotDomainSuffix = suffix
+			cfg.Targets["nginx-reload"] = target
+			if err := cfg.Validate(); err == nil {
+				t.Fatalf("accepted invalid suffix %q", suffix)
+			}
+		})
+	}
+	cfg, err := Load(filepath.Join("..", "..", "config.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkout := cfg.Checkouts["nginx-proxy"]
+	checkout.SyncMode = "none"
+	cfg.Checkouts["nginx-proxy"] = checkout
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("accepted certbot without git sync")
+	}
+}
+
 func TestWebhookTokenMatchesSupportsBearerPrefix(t *testing.T) {
 	cfg, err := Load(filepath.Join("..", "..", "config.yml"))
 	if err != nil {
