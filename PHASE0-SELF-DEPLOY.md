@@ -6,8 +6,8 @@ built and deployed `e542767`, followed by a clean OpenRC restart and healthy
 
 The service polls `palzino/zino-ci` branch `main` every 60 seconds over outbound
 HTTPS. No public webhook or GitHub Actions deployment callback is required.
-The checked-in config enables polling only for this repo and branch. Other
-repos can opt in with `owner` and explicit `poll_refs`; Gitea webhooks continue
+The checked-in config also polls `palzino/obs` on `master`, waiting for its
+`deploy.yml` build workflow to succeed before deployment. Other repos can opt in with `owner` and explicit `poll_refs`; Gitea webhooks continue
 to work over the LAN.
 
 ## One-time bootstrap on obs-a
@@ -119,7 +119,7 @@ list or silently advance the cursor.
 ## Configuration and restart
 
 `github_poller.enabled`, `interval_seconds`, `token_env`, repository `owner` and
-`poll_refs` reload through the existing authenticated config reload endpoint.
+`poll_refs` and optional `poll_workflow` reload through the existing authenticated config reload endpoint.
 Token changes are read from the process environment during reload. Updating an
 OpenRC environment file requires a service restart so the new process inherits
 it. `poll_refs` must be explicit allowed branch names; wildcards are not

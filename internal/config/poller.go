@@ -12,6 +12,9 @@ func (c *Config) validateGitHubPoller() []string {
 		problems = append(problems, "github_poller.interval_seconds must be positive")
 	}
 	for key, repo := range c.Repos {
+		if repo.PollWorkflow != "" && (len(repo.PollRefs) == 0 || strings.ContainsAny(repo.PollWorkflow, "/\\?#") || (!strings.HasSuffix(repo.PollWorkflow, ".yml") && !strings.HasSuffix(repo.PollWorkflow, ".yaml"))) {
+			problems = append(problems, fmt.Sprintf("repos.%s.poll_workflow requires poll_refs and a workflow filename", key))
+		}
 		if len(repo.PollRefs) == 0 {
 			continue
 		}

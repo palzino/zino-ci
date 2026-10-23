@@ -499,8 +499,8 @@ The same auth header is used for `POST /api/config/reload`.
 
 ## GitHub polling (ZDX-29 Phase 1)
 
-The sample config enables outbound polling for `palzino/zino-ci` branch `main`
-every 60 seconds. It reuses the path planner, Postgres job history, and deploy
+The sample config polls `palzino/zino-ci` branch `main` and `palzino/obs` branch
+`master` every 60 seconds. It reuses the path planner, Postgres job history, and deploy
 executors. Only repos with explicit `poll_refs` are polled:
 
 ```yaml
@@ -516,6 +516,13 @@ repos:
     name: zino-ci
     allowed_refs: [main]
     poll_refs: [main]
+  obs:
+    provider: github
+    owner: palzino
+    name: obs
+    allowed_refs: [master]
+    poll_refs: [master]
+    poll_workflow: deploy.yml
 ```
 
 Set `ZINO_GITHUB_TOKEN` in the service environment for private repositories
@@ -523,6 +530,14 @@ Set `ZINO_GITHUB_TOKEN` in the service environment for private repositories
 to GitHub's unauthenticated rate limit. Conditional ETag requests avoid fetching
 unchanged branch data. Config and token values use the existing runtime reload
 mechanism.
+
+`poll_workflow` optionally names an Actions workflow file. Before deploying a
+new SHA, the poller requires its latest `push` run for that branch and SHA to
+complete successfully. Missing, queued, running, failed, or cancelled runs leave
+the cursor unchanged; a successful rerun can unblock it. This requires **Actions:
+read** in addition to **Contents: read**. For `obs`, `deploy.yml` retains static
+checks and image publishing; only the obsolete HTTP callback job is removed.
+This prevents the poller deploying before the image has been published.
 
 The cursor is the newest non-rejected persisted job's `after` SHA per repo and
 branch, including earlier webhook jobs. With no history, the first poll records

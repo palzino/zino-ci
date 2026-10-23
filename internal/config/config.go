@@ -79,11 +79,12 @@ type Host struct {
 }
 
 type Repo struct {
-	Provider    string   `yaml:"provider"`
-	Name        string   `yaml:"name"`
-	Owner       string   `yaml:"owner"`
-	PollRefs    []string `yaml:"poll_refs"`
-	AllowedRefs []string `yaml:"allowed_refs"`
+	Provider     string   `yaml:"provider"`
+	Name         string   `yaml:"name"`
+	Owner        string   `yaml:"owner"`
+	PollRefs     []string `yaml:"poll_refs"`
+	PollWorkflow string   `yaml:"poll_workflow"`
+	AllowedRefs  []string `yaml:"allowed_refs"`
 }
 
 type Checkout struct {

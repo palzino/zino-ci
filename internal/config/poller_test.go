@@ -95,7 +95,7 @@ func TestPollerRuntimeReloadKeepsLastGoodTokenAndConfig(t *testing.T) {
 	}
 }
 
-func TestCheckedInPollingOnlyEnablesSelfDeploy(t *testing.T) {
+func TestCheckedInPollingScope(t *testing.T) {
 	cfg, err := Load("../../config.yml")
 	if err != nil {
 		t.Fatal(err)
@@ -103,10 +103,14 @@ func TestCheckedInPollingOnlyEnablesSelfDeploy(t *testing.T) {
 	if !cfg.GitHubPoller.Enabled {
 		t.Fatal("self-deploy polling is disabled")
 	}
+	expected := map[string][]string{"zino-ci": {"main"}, "obs": {"master"}}
+	if cfg.Repos["obs"].PollWorkflow != "deploy.yml" {
+		t.Fatal("obs must wait for its image build workflow")
+	}
 	for key, repo := range cfg.Repos {
-		if key == "zino-ci" {
-			if repo.Owner != "palzino" || !slices.Equal(repo.PollRefs, []string{"main"}) {
-				t.Fatalf("unexpected self-deploy poll scope: %+v", repo)
+		if refs, ok := expected[key]; ok {
+			if repo.Owner != "palzino" || !slices.Equal(repo.PollRefs, refs) {
+				t.Fatalf("unexpected poll scope for %s: %+v", key, repo)
 			}
 		} else if len(repo.PollRefs) > 0 {
 			t.Fatalf("unexpected polling enabled for %s", key)

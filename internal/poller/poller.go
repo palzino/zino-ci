@@ -266,6 +266,12 @@ func (p *Poller) pollRef(ctx context.Context, cfg *config.Config, token string, 
 	if !shaPattern.MatchString(cursor) {
 		return fmt.Errorf("cursor %q from job store is not a commit sha; refusing to compare", cursor)
 	}
+	if target.repo.PollWorkflow != "" {
+		ready, err := p.workflowReady(ctx, token, target, head)
+		if err != nil || !ready {
+			return err
+		}
+	}
 	payload, err := p.compare(ctx, token, target, cursor, head)
 	if err != nil {
 		return err

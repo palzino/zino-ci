@@ -104,6 +104,9 @@ repos:
   obs:
     provider: github
     name: obs
+    owner: palzino
+    poll_refs: [master]
+    poll_workflow: deploy.yml # retain static checks and image publishing before deployment
     allowed_refs:
       - main
       - master
