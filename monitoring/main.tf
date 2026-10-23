@@ -1,3 +1,4 @@
+# Applied by zino-ci on obs-a; GitHub pull requests run validation only.
 terraform {
   backend "http" {
     lock_method   = "POST"
