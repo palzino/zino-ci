@@ -106,7 +106,6 @@ repos:
     name: obs
     owner: palzino
     poll_refs: [master]
-    poll_workflow: deploy.yml # retain static checks and image publishing before deployment
     allowed_refs:
       - main
       - master
@@ -630,6 +629,11 @@ targets:
   obs-prometheus:
     checkout: obs-stack
     executor: git-compose
+    image_builds:
+      - service: telegram-agent
+        context: telegram-agent
+        image: gitea.palvir.dev/palzino/obs
+        platform: linux/amd64
     watch_paths:
       - docker-compose.yml
       - alloy/**

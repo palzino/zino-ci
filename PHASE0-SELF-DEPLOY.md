@@ -6,8 +6,9 @@ built and deployed `e542767`, followed by a clean OpenRC restart and healthy
 
 The service polls `palzino/zino-ci` branch `main` every 60 seconds over outbound
 HTTPS. No public webhook or GitHub Actions deployment callback is required.
-The checked-in config also polls `palzino/obs` on `master`, waiting for its
-`deploy.yml` build workflow to succeed before deployment. Other repos can opt in with `owner` and explicit `poll_refs`; Gitea webhooks continue
+The checked-in config also polls `palzino/obs` on `master`. Its Telegram-agent
+image is checked, built and pushed on obs-a before Compose deployment; there
+is no GitHub Actions registry dependency. Other repos can opt in with `owner` and explicit `poll_refs`; Gitea webhooks continue
 to work over the LAN.
 
 ## One-time bootstrap on obs-a
@@ -134,5 +135,5 @@ post-restart deployment verification.
 
 The former `.github/workflows/deploy.yml` callback was removed after the live
 poll-triggered deployment succeeded. GitHub Actions Terraform monitoring remains
-separate. Image-build migration, LAN-side Terraform execution, other repos'
+separate. Other image-build migrations, LAN-side Terraform execution, other repos'
 trigger cutovers, and making Gitea LAN-only remain later phases of ZDX-29.

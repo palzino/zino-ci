@@ -168,20 +168,26 @@ func TestParseComposeServicesIgnoresNoise(t *testing.T) {
 func TestComposeUpCommand(t *testing.T) {
 	t.Parallel()
 
-	got := composeUpCommand("docker-compose.yml", []string{"alloy", "loki"}, true, false)
+	got := composeUpCommand("docker-compose.yml", "", []string{"alloy", "loki"}, true, false)
 	want := "docker compose -f 'docker-compose.yml' up -d --remove-orphans alloy loki"
 	if got != want {
 		t.Fatalf("composeUpCommand() = %q, want %q", got, want)
 	}
 
-	got = composeUpCommand("docker-compose.yml", []string{"loki"}, false, false)
+	got = composeUpCommand("docker-compose.yml", "", []string{"loki"}, false, false)
 	want = "docker compose -f 'docker-compose.yml' up -d loki"
 	if got != want {
 		t.Fatalf("composeUpCommand() = %q, want %q", got, want)
 	}
 
-	got = composeUpCommand("docker-compose.yml", []string{"telegram-agent"}, false, true)
+	got = composeUpCommand("docker-compose.yml", "", []string{"telegram-agent"}, false, true)
 	want = "docker compose -f 'docker-compose.yml' up -d --pull always telegram-agent"
+	if got != want {
+		t.Fatalf("composeUpCommand() = %q, want %q", got, want)
+	}
+
+	got = composeUpCommand("docker-compose.yml", "/tmp/tmp.abc", []string{"telegram-agent"}, false, true)
+	want = "docker compose -f 'docker-compose.yml' -f '/tmp/tmp.abc' up -d --pull always telegram-agent"
 	if got != want {
 		t.Fatalf("composeUpCommand() = %q, want %q", got, want)
 	}

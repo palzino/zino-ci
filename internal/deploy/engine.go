@@ -565,8 +565,22 @@ func (e *Engine) executeGitCompose(ctx context.Context, jobID, repo, targetName 
 		return fmt.Errorf("target %s: unknown compose reconcile kind %d", targetName, kind)
 	}
 
+	var overrideFile string
+	if builds := imageBuildsForServices(target.ImageBuilds, desired); len(builds) > 0 {
+		pins, err := e.buildComposeImages(ctx, jobID, repo, targetName, target, host, cwd, builds)
+		if err != nil {
+			return err
+		}
+		path, cleanup, err := e.writeComposeImageOverride(ctx, jobID, repo, targetName, target, host, cwd, pins)
+		defer cleanup()
+		if err != nil {
+			return err
+		}
+		overrideFile = path
+	}
+
 	pull := kind == composeReconcileApply && slices.Contains(desired, "telegram-agent")
-	command := composeUpCommand(target.ComposeFile, desired, removeOrphans, pull)
+	command := composeUpCommand(target.ComposeFile, overrideFile, desired, removeOrphans, pull)
 	span.SetAttributes(
 		attribute.String("compose.reconcile", kind.String()),
 		attribute.StringSlice("compose.services", desired),

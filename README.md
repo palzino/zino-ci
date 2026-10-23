@@ -131,6 +131,31 @@ The `broker-api` target uses Ubuntu + systemd: build in `stack/downloading/downl
 - `nginx-git` — `config_test_command` then `reload_command` from the checkout `cwd` (after git sync).
 - `git-compose` — after sync, reconciles Compose from checkout `cwd`. `allowed_services` is a permission ceiling. Path hits under `service_paths` do a scoped `up -d` (no orphan prune). Compose-file / `reconcile_all_paths` changes do a topology reconcile: `desired = compose config --services ∩ allowed_services`, then `up -d --remove-orphans <desired>`; removed services are audited on the job and allowlist drift is warned.
 
+## LAN image builds for Compose
+
+`git-compose` targets can declare `image_builds` for approved services:
+
+```yaml
+image_builds:
+  - service: telegram-agent
+    context: telegram-agent
+    image: gitea.palvir.dev/palzino/obs
+    platform: linux/amd64
+```
+
+The build runs over SSH on the checkout host after git sync, under the checkout
+lock. Only selected services are built; changing Loki does not rebuild the
+Telegram agent. After Docker builds successfully, zino-ci pushes `<image>:<sha>`,
+reads the registry digest, and supplies `<image>@sha256:...` through a temporary
+Compose override. Job steps record the source revision and digest. The override
+is removed after Compose finishes. Build or push failure prevents `compose up`.
+
+OBS builds on obs-a (`192.168.0.243`) with its existing Docker registry login.
+Its multi-stage Dockerfile runs frozen dependency installation, type checking,
+and unit tests before producing the runtime image. GitHub Actions retains code
+checks but no registry publishing or deployment callbacks. Registry credentials
+stay in the host's Docker configuration, outside git and job logs.
+
 ## Target HTTP hooks
 
 Targets can define local HTTP hooks around executor work:
@@ -522,7 +547,6 @@ repos:
     name: obs
     allowed_refs: [master]
     poll_refs: [master]
-    poll_workflow: deploy.yml
 ```
 
 Set `ZINO_GITHUB_TOKEN` in the service environment for private repositories
@@ -535,9 +559,8 @@ mechanism.
 new SHA, the poller requires its latest `push` run for that branch and SHA to
 complete successfully. Missing, queued, running, failed, or cancelled runs leave
 the cursor unchanged; a successful rerun can unblock it. This requires **Actions:
-read** in addition to **Contents: read**. For `obs`, `deploy.yml` retains static
-checks and image publishing; only the obsolete HTTP callback job is removed.
-This prevents the poller deploying before the image has been published.
+read** in addition to **Contents: read**. OBS has no workflow gate: its Telegram-agent image is built and pushed inside
+the LAN before Compose runs, using the checkout host's Docker login.
 
 The cursor is the newest non-rejected persisted job's `after` SHA per repo and
 branch, including earlier webhook jobs. With no history, the first poll records

@@ -112,11 +112,21 @@ type Target struct {
 	ComposeFile       string              `yaml:"compose_file"`
 	AllowedServices   []string            `yaml:"allowed_services"`
 	ServicePaths      map[string][]string `yaml:"service_paths"`
+	ImageBuilds       []ImageBuild        `yaml:"image_builds"`
 	ReconcileAllPaths []string            `yaml:"reconcile_all_paths"`
 	PreHTTP           []HTTPAction        `yaml:"pre_http"`
 	PreWaitHTTP       []HTTPWait          `yaml:"pre_wait_http"`
 	PostWaitHTTP      []HTTPWait          `yaml:"post_wait_http"`
 	PostHTTP          []HTTPAction        `yaml:"post_http"`
+}
+
+// ImageBuild builds one allowed Compose service on its checkout host, then
+// pushes a commit-tagged image for deployment by immutable digest.
+type ImageBuild struct {
+	Service  string `yaml:"service"`
+	Context  string `yaml:"context"`
+	Image    string `yaml:"image"`
+	Platform string `yaml:"platform"`
 }
 
 type ServiceControl struct {
@@ -368,6 +378,7 @@ func (c *Config) Validate() error {
 		problems = append(problems, "at least one target is required")
 	}
 	for name, target := range c.Targets {
+		problems = append(problems, validateImageBuilds(name, target, c.Checkouts[target.Checkout])...)
 		if _, ok := c.Checkouts[target.Checkout]; !ok {
 			problems = append(problems, fmt.Sprintf("targets.%s.checkout references unknown checkout %q", name, target.Checkout))
 		}

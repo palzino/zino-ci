@@ -629,6 +629,9 @@ func TestEngineGitComposePullsTelegramAgentImage(t *testing.T) {
 
 	remote := &fakeRemote{outputs: map[string]string{
 		"config --services": obsComposeServicesOutput(),
+		"rev-parse HEAD":    testRevision,
+		"image inspect":     testRepoDigests,
+		"mktemp":            testOverridePath,
 	}}
 	engine := NewEngine(runtimeCfg, store, remote)
 	engine.timeout = 2 * time.Second
@@ -663,7 +666,7 @@ func TestEngineGitComposePullsTelegramAgentImage(t *testing.T) {
 	if composeCmd == "" {
 		t.Fatalf("compose up command not found in %#v", remote.calls)
 	}
-	if !strings.Contains(composeCmd, "up -d --pull always telegram-agent") {
+	if !strings.Contains(composeCmd, "-f '"+testOverridePath+"' up -d --pull always telegram-agent") {
 		t.Fatalf("compose command = %q, want telegram-agent apply with --pull always", composeCmd)
 	}
 	if strings.Contains(composeCmd, "--remove-orphans") {
@@ -712,6 +715,9 @@ func TestEngineGitComposeTopologyRemovesOrphans(t *testing.T) {
 					return preServices, nil
 				}
 				return postServices, nil
+			}
+			if output, ok := imageBuildOutput(command); ok {
+				return output, nil
 			}
 			return "ok", nil
 		},

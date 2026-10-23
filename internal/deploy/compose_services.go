@@ -164,10 +164,16 @@ func composeConfigServicesCommand(composeFile string) string {
 	return fmt.Sprintf("docker compose -f %s config --services 2>/dev/null", shellQuote(composeFile))
 }
 
-func composeUpCommand(composeFile string, services []string, removeOrphans, pull bool) string {
+// composeUpCommand renders compose up; a non-empty overrideFile is layered
+// after the base compose file (used to pin built images by digest).
+func composeUpCommand(composeFile, overrideFile string, services []string, removeOrphans, pull bool) string {
 	var b strings.Builder
 	b.WriteString("docker compose -f ")
 	b.WriteString(shellQuote(composeFile))
+	if overrideFile != "" {
+		b.WriteString(" -f ")
+		b.WriteString(shellQuote(overrideFile))
+	}
 	b.WriteString(" up -d")
 	if removeOrphans {
 		b.WriteString(" --remove-orphans")

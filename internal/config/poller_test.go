@@ -104,8 +104,8 @@ func TestCheckedInPollingScope(t *testing.T) {
 		t.Fatal("self-deploy polling is disabled")
 	}
 	expected := map[string][]string{"zino-ci": {"main"}, "obs": {"master"}}
-	if cfg.Repos["obs"].PollWorkflow != "deploy.yml" {
-		t.Fatal("obs must wait for its image build workflow")
+	if cfg.Repos["obs"].PollWorkflow != "" {
+		t.Fatal("obs builds on the LAN and must not wait for an Actions image push")
 	}
 	for key, repo := range cfg.Repos {
 		if refs, ok := expected[key]; ok {
