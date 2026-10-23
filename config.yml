@@ -552,6 +552,32 @@ targets:
     config_test_command: nginx -t
     reload_command: service nginx restart
 
+  terraform-obs:
+    checkout: obs-stack
+    executor: terraform
+    allowed_refs: [master]
+    watch_paths:
+      - grafana-dashboards/**
+    terraform:
+      root: grafana-dashboards
+      image: gitea.palvir.dev/palzino/go-ci@sha256:52a81107ff6a9471653b68cf8225a096c61ef44172c9313c333e57c374fc2991
+      env_file: /etc/zino-ci/terraform/obs.env
+      state_key: obs-grafana
+      apply: true
+
+  terraform-zino-ci:
+    checkout: zino-ci-prod
+    executor: terraform
+    allowed_refs: [main]
+    watch_paths:
+      - monitoring/**
+    terraform:
+      root: monitoring
+      image: gitea.palvir.dev/palzino/go-ci@sha256:52a81107ff6a9471653b68cf8225a096c61ef44172c9313c333e57c374fc2991
+      env_file: /etc/zino-ci/terraform/zino-ci.env
+      state_key: zino-ci-monitoring
+      apply: true
+
   obs-prometheus:
     checkout: obs-stack
     executor: git-compose

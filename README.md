@@ -727,3 +727,42 @@ The codebase is small and intentionally straightforward. The easiest way to unde
 ## Status
 
 `zino-ci` is already usable as a deployment dispatcher today. The remaining work is mostly hardening and provider-specific polish, not basic architecture.
+
+## LAN Terraform
+
+The `terraform` executor runs approved Grafana roots in the digest-pinned
+`go-ci` image on obs-a. `terraform-obs` watches `grafana-dashboards/**` on OBS
+`master`; `terraform-zino-ci` watches `monitoring/**` on zino-ci `main`. Other
+branches cannot select these targets. Each target requires one exact
+`allowed_refs` branch, a relative `terraform.root`, an immutable `image`, an
+absolute `env_file` outside the checkout, and a stable `state_key`. `apply`
+defaults to false for plan-only onboarding.
+
+Credentials live in `/etc/zino-ci/terraform/{obs,zino-ci}.env` on obs-a, owned
+by root with mode 0600. Files use Docker env-file syntax, without `export`.
+Required variables are `TF_VAR_grafana_url`, `TF_VAR_grafana_auth`,
+`TF_HTTP_ADDRESS`, `TF_HTTP_LOCK_ADDRESS`, `TF_HTTP_UNLOCK_ADDRESS`,
+`TF_HTTP_USERNAME`, `TF_HTTP_PASSWORD`, `TF_HTTP_LOCK_METHOD=POST`, and
+`TF_HTTP_UNLOCK_METHOD=DELETE`. Keep the existing backend addresses: the
+executor refuses missing or empty state rather than creating a replacement.
+
+Jobs pin the checkout to the triggering SHA, hold the checkout and state locks,
+and run fmt, readonly-lockfile init, validate, saved-plan creation and (when
+enabled) apply of that same plan. Backend locking remains enabled with a five
+minute lock timeout. The source mount is read-only. Temporary provider data,
+backend metadata and sensitive plans stay in container tmpfs and are removed
+with the container. Cancellation interrupts Terraform before forced cleanup;
+a backend lock left by a host crash still requires normal operator inspection
+and recovery, never automatic force-unlock.
+
+Job output includes the source SHA, image digest, phase results and aggregate
+create/update/delete/import counts. Raw Terraform output is suppressed because
+provider errors and plans can contain credentials. A failed job is terminal;
+fix the cause and submit a new commit affecting that Terraform root to retry. Polling does not retry failed deployments automatically.
+
+GitHub Terraform workflows perform credential-free formatting, backend-disabled
+initialization and validation on pull requests. They no longer access LAN state,
+upload saved plans or apply. Authenticated plans run on obs-a after merge to the
+approved deployment branch; PRs do not receive a live-state plan. Provider
+updates must explicitly update the committed lock file (including linux_amd64
+checksums); the deployment executor never upgrades providers.
