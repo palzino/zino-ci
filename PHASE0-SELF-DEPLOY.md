@@ -1,5 +1,9 @@
 # zino-ci self-deployment via GitHub polling (ZDX-29 Phase 1)
 
+Live on obs-a as of 2026-10-23. Poll-triggered job `1792766191-8384cdb3`
+built and deployed `e542767`, followed by a clean OpenRC restart and healthy
+`/healthz`. The credential stays in root-owned `/etc/conf.d/zino-ci` (`0600`).
+
 The service polls `palzino/zino-ci` branch `main` every 60 seconds over outbound
 HTTPS. No public webhook or GitHub Actions deployment callback is required.
 The checked-in config enables polling only for this repo and branch. Other
@@ -7,6 +11,19 @@ repos can opt in with `owner` and explicit `poll_refs`; Gitea webhooks continue
 to work over the LAN.
 
 ## One-time bootstrap on obs-a
+
+Completed for the live host; retain these steps for recovery or a replacement host.
+The OpenRC stop command must allow graceful shutdown before starting the new
+binary. On obs-a it is now:
+
+```sh
+start-stop-daemon --stop --retry TERM/30/KILL/5 --pidfile "${pidfile}"
+```
+
+Keep migrations 1 and 2 in the binary: the live database is already at version 2.
+The version-2 `poll_state` migration was restored from its original repository
+checkpoint during cutover to match the existing schema; this poller uses job
+history for its cursor and leaves that table untouched.
 
 The old binary cannot discover this implementation. After merging it to `main`,
 bootstrap once on `root@192.168.0.243` in `/root/zino-ci`:
@@ -115,7 +132,7 @@ self-deploy jobs succeeded and other interrupted jobs failed. Inspect health
 and the actual binary after a restart; reclamation is an assumption, not a
 post-restart deployment verification.
 
-The former `.github/workflows/deploy.yml` callback remains during bootstrap;
-remove it after the poller is live. GitHub Actions Terraform monitoring remains
+The former `.github/workflows/deploy.yml` callback was removed after the live
+poll-triggered deployment succeeded. GitHub Actions Terraform monitoring remains
 separate. Image-build migration, LAN-side Terraform execution, other repos'
 trigger cutovers, and making Gitea LAN-only remain later phases of ZDX-29.
