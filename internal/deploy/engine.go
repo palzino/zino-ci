@@ -220,7 +220,17 @@ func (e *Engine) execute(ctx context.Context, jobID string, plan planner.Plan, c
 		checkoutReady := true
 		var checkoutErr error
 		if checkout.RequiresSync() {
-			if err := e.syncCheckout(ctx, jobID, plan.RepoName, checkoutName, host, checkout.Cwd, plan.Ref); err != nil {
+			var syncErr error
+			for _, name := range targetNames {
+				if cfg.Targets[name].CertbotDomainSuffix != "" {
+					syncErr = e.checkNginxCheckout(ctx, jobID, plan.RepoName, name, cfg.Targets[name], host, checkout.Cwd, plan.Ref)
+					break
+				}
+			}
+			if syncErr == nil {
+				syncErr = e.syncCheckout(ctx, jobID, plan.RepoName, checkoutName, host, checkout.Cwd, plan.Ref)
+			}
+			if err := syncErr; err != nil {
 				checkoutReady = false
 				checkoutErr = err
 				logger.Log.ErrorContext(ctx, "deployment_checkout_failed",
@@ -472,6 +482,12 @@ func (e *Engine) executeTarget(ctx context.Context, jobID, repo, ref, targetName
 			return err
 		}
 	case "nginx-git":
+		if target.CertbotDomainSuffix != "" {
+			if err = e.executeNginxCertbot(ctx, jobID, repo, ref, targetName, target, host, checkoutCfg.Cwd); err != nil {
+				return err
+			}
+			break
+		}
 		if _, err = e.runStep(ctx, jobID, repo, targetName, targetName, target.Checkout, "nginx test", host, checkoutCfg.Cwd, target.ConfigTestCommand); err != nil {
 			return err
 		}

@@ -275,8 +275,8 @@ As of today, the config models:
 ### nginx-config
 
 - Executor: `nginx-git`
-- Current behavior is config test and reload only
-- Certbot automation is not implemented
+- With `certbot_domain_suffix`, new HTTP-only service files receive certificates through Cloudflare DNS and the nginx installer; nginx is validated and reloaded, and tracked config edits are committed and pushed back.
+- Dirty or unpublished host changes block sync; existing TLS files and the daily renewal scheduler are left to Certbot. See README for the one-service-per-file convention and recovery.
 
 ### obs
 
@@ -376,7 +376,6 @@ These are important for any future agent picking this up.
 
 ### Estate-specific gaps
 
-- `nginx-certbot` flow is not implemented
 - `obs` `git-compose` selects services via `service_paths`; compose-file changes reconcile the full allowlist
 
 ## Design Decisions That Have Been Settled
@@ -411,7 +410,6 @@ Concrete next tasks that can be picked up with minimal context:
 - add dirty-working-tree detection before checkout reset
 - add a small version or build-info endpoint for easier operational debugging
 - add filtering by status, repo, or target in the UI
-- implement deferred `nginx-certbot` support with strong guardrails
 
 ## Bottom Line
 
