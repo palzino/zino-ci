@@ -99,15 +99,17 @@ func New(runtime *config.Runtime, store jobs.Store, executor Executor, client *h
 // Run polls until ctx is cancelled. Config is re-read on every iteration so
 // enabling, disabling, interval and repo changes apply without a restart.
 func (p *Poller) Run(ctx context.Context) {
-	defer logger.CatchPanic("poller")
-
 	for {
-		if err := p.PollOnce(ctx); err != nil && ctx.Err() == nil {
-			logger.Log.WarnContext(ctx, "github_poll_failed",
-				"module", "poller",
-				"error", err,
-			)
-		}
+		func() {
+			// A bad iteration must not disable self-deployment until restart.
+			defer logger.CatchPanic("poller")
+			if err := p.PollOnce(ctx); err != nil && ctx.Err() == nil {
+				logger.Log.WarnContext(ctx, "github_poll_failed",
+					"module", "poller",
+					"error", err,
+				)
+			}
+		}()
 
 		timer := time.NewTimer(p.interval())
 		select {

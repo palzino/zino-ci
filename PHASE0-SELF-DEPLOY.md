@@ -53,8 +53,51 @@ existing no-retry-queue behavior.
 
 Renames include both old and new paths. Empty diffs are recorded as no-ops.
 History rewrites and comparisons with 300 or more files fail without advancing
-the cursor because GitHub may truncate the changed-file list. Resolve such a
-case explicitly; the poller does not silently skip files or deploy everything.
+the cursor because GitHub may truncate the changed-file list. These refusals deliberately block later pushes too until the cursor is recovered;
+the poller does not silently skip files or deploy everything. The compare response
+also has an 8 MiB body limit; unusually large patches may need the same recovery.
+
+## Recovering a blocked comparison
+
+Use the existing authenticated webhook endpoint **locally on obs-a**, with an
+explicit complete diff. This requires no public ingress and no database edits.
+Review the branch reset or large change first, and wait for active jobs to finish.
+In `/root/zino-ci`, set `POLL_BEFORE` to the cursor SHA shown in job history (the
+last non-rejected job's `after`), and ensure `ZINO_DEPLOY_TOKEN` is exported in
+your shell without printing it. Then:
+
+```sh
+git fetch origin main
+export POLL_AFTER="$(git rev-parse origin/main)"
+export POLL_BEFORE # set this to the recorded cursor SHA before continuing
+python3 - <<'PYCODE' > /tmp/zino-ci-recovery.json
+import json, os, re, subprocess
+before, after = os.environ['POLL_BEFORE'], os.environ['POLL_AFTER']
+assert re.fullmatch('[0-9a-f]{40}', before)
+assert re.fullmatch('[0-9a-f]{40}', after)
+paths = subprocess.check_output([
+    'git', 'diff', '--name-only', '--no-renames', '-z', before, after,
+]).decode().split('\0')
+json.dump({
+    'ref': 'refs/heads/main', 'before': before, 'after': after,
+    'repository': {'name': 'zino-ci', 'full_name': 'palzino/zino-ci'},
+    'commits': [{'modified': [p for p in paths if p]}],
+}, __import__('sys').stdout)
+PYCODE
+curl --fail-with-body http://127.0.0.1:8080/webhooks/gitea \
+  -H "Authorization: Bearer ${ZINO_DEPLOY_TOKEN:?must be exported}" \
+  -H 'Content-Type: application/json' \
+  --data-binary @/tmp/zino-ci-recovery.json
+rm /tmp/zino-ci-recovery.json
+```
+
+`--no-renames` includes both old and new filenames. The direct tree diff covers
+rewinds too. The normal planner selects approved targets and persists the new
+cursor; polling resumes from that recorded SHA after the job finishes. Check the
+job outcome and health: failed jobs advance the cursor as usual and need explicit
+operator remediation. If the old cursor commit is no longer available in git,
+restore access to it before generating the diff; do not substitute an empty file
+list or silently advance the cursor.
 
 ## Configuration and restart
 

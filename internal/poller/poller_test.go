@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -606,7 +607,7 @@ func TestFileCapFailsClosed(t *testing.T) {
 }
 
 func TestNonFastForwardFailsClosed(t *testing.T) {
-	for _, status := range []string{"diverged", "behind", ""} {
+	for _, status := range []string{"divergent", "behind", ""} {
 		t.Run(cmpName(status), func(t *testing.T) {
 			h := newHarness(t, true)
 			h.seed(t, jobs.Job{Trigger: Trigger, Repo: "app", Ref: "main", After: shaA, Status: jobs.StatusNoOp})
@@ -746,4 +747,40 @@ func TestCancellation(t *testing.T) {
 
 func keyFor(ref string) etagKey {
 	return etagKey{repoKey: "app", owner: "acme", name: "app", ref: ref, token: fingerprint(testToken)}
+}
+
+type panicOnceStore struct {
+	jobs.Store
+	calls  atomic.Int32
+	cancel context.CancelFunc
+}
+
+func (s *panicOnceStore) List(ctx context.Context) ([]jobs.Job, error) {
+	if s.calls.Add(1) == 1 {
+		panic("test poll failure")
+	}
+	s.cancel()
+	return s.Store.List(ctx)
+}
+
+func TestRunContinuesAfterIterationPanics(t *testing.T) {
+	h := newHarness(t, true)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	store := &panicOnceStore{Store: h.store, cancel: cancel}
+	p := h.newPoller()
+	p.store = store
+	done := make(chan struct{})
+	go func() {
+		p.Run(ctx)
+		close(done)
+	}()
+	select {
+	case <-done:
+		if got := store.calls.Load(); got != 2 {
+			t.Fatalf("List calls = %d, want retry after panic", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("poller did not retry and stop")
+	}
 }

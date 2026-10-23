@@ -123,6 +123,7 @@ func main() {
 	case <-sigCtx.Done():
 		log.Printf("shutdown signal received")
 		stopPolling()
+		pollWG.Wait()
 	case err := <-serveErr:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("serve: %v", err)
