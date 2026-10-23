@@ -74,8 +74,9 @@ func main() {
 	// Stop outbound polling before the store and telemetry providers close.
 	pollCtx, stopPolling := context.WithCancel(context.Background())
 	var pollWG sync.WaitGroup
+	gitPoller := poller.New(runtimeCfg, jobStore, engine, nil)
 	pollWG.Go(func() {
-		poller.New(runtimeCfg, jobStore, engine, nil).Run(pollCtx)
+		gitPoller.Run(pollCtx)
 	})
 	defer func() {
 		stopPolling()
@@ -93,7 +94,7 @@ func main() {
 		len(snapshot.Config.Targets),
 	)
 
-	server := api.NewServer(runtimeCfg, jobStore, engine, mcpHandler)
+	server := api.NewServer(runtimeCfg, jobStore, engine, mcpHandler, gitPoller)
 	handler := otelhttp.NewHandler(
 		server.Handler(),
 		"zino-ci.http",

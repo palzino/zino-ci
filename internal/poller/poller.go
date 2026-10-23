@@ -22,6 +22,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"zino-ci/internal/config"
@@ -66,6 +67,43 @@ type Poller struct {
 	// the runtime snapshot changes.
 	etags       map[etagKey]etagEntry
 	etagsLoaded time.Time
+
+	// mu guards the schedule snapshot read by Status for the UI countdown.
+	mu         sync.Mutex
+	lastPollAt time.Time
+	nextPollAt time.Time
+}
+
+// Status is a point-in-time snapshot of the poll loop schedule. It is safe to
+// call from any goroutine and is served unauthenticated like the other read
+// APIs.
+type Status struct {
+	Enabled         bool       `json:"enabled"`
+	IntervalSeconds int        `json:"interval_seconds"`
+	LastPollAt      *time.Time `json:"last_poll_at,omitempty"`
+	NextPollAt      *time.Time `json:"next_poll_at,omitempty"`
+}
+
+// Status reports whether polling is enabled, its configured interval, and the
+// last/next poll times recorded by Run. NextPollAt is nil while polling is
+// disabled.
+func (p *Poller) Status() Status {
+	st := Status{IntervalSeconds: int(p.interval().Seconds())}
+	if cfg := p.runtime.Snapshot().Config; cfg != nil {
+		st.Enabled = cfg.GitHubPoller.Enabled
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.lastPollAt.IsZero() {
+		last := p.lastPollAt.UTC()
+		st.LastPollAt = &last
+	}
+	if st.Enabled && !p.nextPollAt.IsZero() {
+		next := p.nextPollAt.UTC()
+		st.NextPollAt = &next
+	}
+	return st
 }
 
 type etagKey struct {
@@ -100,6 +138,10 @@ func New(runtime *config.Runtime, store jobs.Store, executor Executor, client *h
 // enabling, disabling, interval and repo changes apply without a restart.
 func (p *Poller) Run(ctx context.Context) {
 	for {
+		p.mu.Lock()
+		p.nextPollAt = time.Now()
+		p.mu.Unlock()
+
 		func() {
 			// A bad iteration must not disable self-deployment until restart.
 			defer logger.CatchPanic("poller")
@@ -111,7 +153,13 @@ func (p *Poller) Run(ctx context.Context) {
 			}
 		}()
 
-		timer := time.NewTimer(p.interval())
+		interval := p.interval()
+		p.mu.Lock()
+		p.lastPollAt = time.Now()
+		p.nextPollAt = p.lastPollAt.Add(interval)
+		p.mu.Unlock()
+
+		timer := time.NewTimer(interval)
 		select {
 		case <-ctx.Done():
 			timer.Stop()

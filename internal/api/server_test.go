@@ -14,6 +14,7 @@ import (
 	"zino-ci/internal/config"
 	"zino-ci/internal/jobs"
 	"zino-ci/internal/mcpserver"
+	"zino-ci/internal/poller"
 )
 
 func TestHealthReturnsServiceStatus(t *testing.T) {
@@ -253,5 +254,106 @@ func TestMCPEndpointRoutedWithoutAuth(t *testing.T) {
 
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("expected 405 from MCP handler, got %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestPollerAPIReportsStatus(t *testing.T) {
+	t.Setenv("ZINO_DEPLOY_TOKEN", "test-token")
+
+	runtimeCfg, err := config.LoadRuntime(filepath.Join("..", "..", "config.yml"))
+	if err != nil {
+		t.Fatalf("config.LoadRuntime() error = %v", err)
+	}
+
+	store := jobs.NewMemoryStore()
+	p := poller.New(runtimeCfg, store, nil, nil)
+	server := NewServer(runtimeCfg, store, nil, nil, p)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/poller", nil)
+	rec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unexpected status %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	var payload map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("json.Unmarshal() error = %v body=%s", err, rec.Body.String())
+	}
+
+	if payload["enabled"] != true {
+		t.Fatalf("unexpected enabled %#v", payload["enabled"])
+	}
+	if payload["interval_seconds"] != float64(60) {
+		t.Fatalf("unexpected interval_seconds %#v", payload["interval_seconds"])
+	}
+}
+
+func TestPollerAPIWithoutPollerReportsDisabled(t *testing.T) {
+	t.Setenv("ZINO_DEPLOY_TOKEN", "test-token")
+
+	runtimeCfg, err := config.LoadRuntime(filepath.Join("..", "..", "config.yml"))
+	if err != nil {
+		t.Fatalf("config.LoadRuntime() error = %v", err)
+	}
+
+	store := jobs.NewMemoryStore()
+	server := NewServer(runtimeCfg, store, nil, nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/poller", nil)
+	rec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unexpected status %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	var payload map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("json.Unmarshal() error = %v body=%s", err, rec.Body.String())
+	}
+
+	if payload["enabled"] != false {
+		t.Fatalf("unexpected enabled %#v", payload["enabled"])
+	}
+}
+
+func TestIndexRendersPollCountdownWhenEnabled(t *testing.T) {
+	t.Setenv("ZINO_DEPLOY_TOKEN", "test-token")
+
+	runtimeCfg, err := config.LoadRuntime(filepath.Join("..", "..", "config.yml"))
+	if err != nil {
+		t.Fatalf("config.LoadRuntime() error = %v", err)
+	}
+
+	store := jobs.NewMemoryStore()
+	p := poller.New(runtimeCfg, store, nil, nil)
+	server := NewServer(runtimeCfg, store, nil, nil, p)
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	rec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unexpected status %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	body := rec.Body.String()
+	for _, want := range []string{`id="poll-countdown"`, "data-next=", "github poll"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("index body missing %q", want)
+		}
+	}
+
+	// Without a poller the countdown element must be absent.
+	plain := NewServer(runtimeCfg, store, nil, nil)
+	rec2 := httptest.NewRecorder()
+	plain.Handler().ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("unexpected status %d body=%s", rec2.Code, rec2.Body.String())
+	}
+	if strings.Contains(rec2.Body.String(), "data-next=") {
+		t.Fatal("index body rendered countdown without a poller")
 	}
 }

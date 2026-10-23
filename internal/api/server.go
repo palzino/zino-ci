@@ -19,12 +19,14 @@ import (
 	"zino-ci/internal/logger"
 	"zino-ci/internal/observability"
 	"zino-ci/internal/planner"
+	"zino-ci/internal/poller"
 )
 
 type Server struct {
 	runtime    *config.Runtime
 	jobStore   jobs.Store
 	executor   executor
+	poll       *poller.Poller
 	mux        *http.ServeMux
 	mcpHandler http.Handler
 	indexTmpl  *template.Template
@@ -42,6 +44,7 @@ type indexView struct {
 	Jobs        []jobs.Job
 	Active      []jobs.Job
 	Latest      *jobs.Job
+	Poll        poller.Status
 }
 
 type dashboardStats struct {
@@ -83,8 +86,9 @@ func enrichJobs(items []jobs.Job) []jobView {
 
 // NewServer builds the HTTP surface. mcpHandler may be nil to serve without
 // the MCP endpoint (tests); in production it is the zino-ci MCP server
-// handler mounted unauthenticated next to the read-only JSON APIs.
-func NewServer(runtime *config.Runtime, jobStore jobs.Store, exec executor, mcpHandler http.Handler) *Server {
+// handler mounted unauthenticated next to the read-only JSON APIs. poll may
+// be omitted (tests) to render the index without a poll countdown.
+func NewServer(runtime *config.Runtime, jobStore jobs.Store, exec executor, mcpHandler http.Handler, poll ...*poller.Poller) *Server {
 	funcs := template.FuncMap{
 		"formatTime":   formatTime,
 		"relativeTime": relativeTime,
@@ -103,6 +107,9 @@ func NewServer(runtime *config.Runtime, jobStore jobs.Store, exec executor, mcpH
 		detailTmpl: template.Must(template.New("detail").Funcs(funcs).Parse(detailTemplate)),
 		startedAt:  time.Now().UTC(),
 	}
+	if len(poll) > 0 {
+		s.poll = poll[0]
+	}
 
 	s.routes()
 	return s
@@ -119,6 +126,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /jobs/{id}", s.handleJobDetail)
 	s.mux.HandleFunc("GET /api/jobs", s.handleJobsAPI)
 	s.mux.HandleFunc("GET /api/jobs/{id}", s.handleJobAPI)
+	s.mux.HandleFunc("GET /api/poller", s.handlePollerAPI)
 	s.mux.HandleFunc("POST /api/config/reload", s.handleConfigReload)
 	s.mux.HandleFunc("POST /webhooks/gitea", s.handleGiteaWebhook)
 	if s.mcpHandler != nil {
@@ -178,6 +186,9 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		Active:      activeJobs(jobsList),
 		Latest:      latestJob(jobsList),
 	}
+	if s.poll != nil {
+		view.Poll = s.poll.Status()
+	}
 
 	if err := s.indexTmpl.Execute(w, view); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -191,6 +202,16 @@ func (s *Server) handleJobsAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, enrichJobs(jobsList))
+}
+
+func (s *Server) handlePollerAPI(w http.ResponseWriter, r *http.Request) {
+	// Unauthenticated read like /api/jobs. Without a poller (tests) report it
+	// as disabled rather than erroring.
+	if s.poll == nil {
+		writeJSON(w, http.StatusOK, poller.Status{})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.poll.Status())
 }
 
 func (s *Server) handleJobDetail(w http.ResponseWriter, r *http.Request) {
@@ -1056,6 +1077,7 @@ const indexTemplate = `<!doctype html>
   <main class="shell">
     <div class="nav">
       <div>zino-ci deployment console / <strong>run monitor</strong></div>
+      <div{{if .Poll.Enabled}} id="poll-nav" data-next="{{if .Poll.NextPollAt}}{{.Poll.NextPollAt.UTC.Format "2006-01-02T15:04:05Z07:00"}}{{end}}"{{end}}>github poll{{if .Poll.Enabled}} in <strong id="poll-countdown">…</strong>{{else}} <strong>off</strong>{{end}}</div>
       <div>generated <strong>{{formatTime .GeneratedAt}}</strong></div>
     </div>
 
@@ -1204,6 +1226,22 @@ const indexTemplate = `<!doctype html>
       {{end}}
     </section>
   </main>
+  <script>
+    (function () {
+      var el = document.getElementById('poll-countdown');
+      if (!el) return;
+      var next = el.parentElement.dataset.next ? Date.parse(el.parentElement.dataset.next) : NaN;
+      function tick() {
+        if (isNaN(next)) { el.textContent = 'scheduled'; return; }
+        var s = Math.round((next - Date.now()) / 1000);
+        if (s <= 0) { el.textContent = 'due now'; return; }
+        var m = Math.floor(s / 60);
+        el.textContent = (m > 0 ? m + 'm ' : '') + (s % 60) + 's';
+      }
+      tick();
+      setInterval(tick, 1000);
+    })();
+  </script>
 </body>
 </html>`
 

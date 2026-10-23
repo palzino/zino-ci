@@ -784,3 +784,67 @@ func TestRunContinuesAfterIterationPanics(t *testing.T) {
 		t.Fatal("poller did not retry and stop")
 	}
 }
+
+func TestStatusReportsSchedule(t *testing.T) {
+	h := newHarness(t, true)
+	p := h.newPoller()
+
+	st := p.Status()
+	if !st.Enabled {
+		t.Fatal("expected enabled from config")
+	}
+	if st.IntervalSeconds != 1 {
+		t.Fatalf("IntervalSeconds = %d, want 1", st.IntervalSeconds)
+	}
+	if st.LastPollAt != nil || st.NextPollAt != nil {
+		t.Fatalf("expected zero times before Run, got %+v", st)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p.Run(ctx)
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for st = p.Status(); st.LastPollAt == nil; st = p.Status() {
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatal("poller never recorded a completed poll")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+
+	if st.NextPollAt == nil {
+		t.Fatal("expected NextPollAt after a completed poll")
+	}
+	if st.NextPollAt.Before(*st.LastPollAt) {
+		t.Fatalf("NextPollAt %v before LastPollAt %v", st.NextPollAt, st.LastPollAt)
+	}
+}
+
+func TestStatusDisabledHasNoNextPoll(t *testing.T) {
+	h := newHarness(t, false)
+	p := h.newPoller()
+
+	if st := p.Status(); st.Enabled || st.NextPollAt != nil {
+		t.Fatalf("disabled poller reported %+v", st)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p.Run(ctx)
+	}()
+	cancel()
+	<-done
+
+	if st := p.Status(); st.Enabled || st.NextPollAt != nil {
+		t.Fatalf("disabled poller reported %+v after Run", st)
+	}
+}
