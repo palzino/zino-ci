@@ -21,8 +21,8 @@ func TestLoadCurrentConfig(t *testing.T) {
 		t.Fatalf("unexpected completed-download-script executor %q", got)
 	}
 
-	if got := cfg.Checkouts["marketplays-prod"].SyncMode; got != "none" {
-		t.Fatalf("unexpected marketplays-prod sync_mode %q", got)
+	if got := cfg.Checkouts["zinodex-prod"].SyncMode; got != "none" {
+		t.Fatalf("unexpected zinodex-prod sync_mode %q", got)
 	}
 
 	zinohub := cfg.Targets["zinohub"]

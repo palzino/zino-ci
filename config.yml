@@ -31,12 +31,6 @@ database:
   url: postgres://zinohub:password123!@192.168.0.33:5432/zino-ci?sslmode=false
 
 hosts:
-  external-docker-host:
-    address: 192.168.1.16
-    transport: ssh
-    user: root
-    capabilities: [git, docker-compose, docker]
-
   alpine-zinohub:
     address: 192.168.0.33
     transport: ssh
@@ -74,19 +68,6 @@ hosts:
     capabilities: [docker-compose]
 
 repos:
-  marketplays:
-    provider: github
-    name: marketplays
-    allowed_refs:
-      - main
-      - feature-*
-  Zfit-WorkOut-Planner:
-    provider: github
-    name: Zfit-WorkOut-Planner
-    allowed_refs:
-      - main
-      - feature-*
-
   zinohub:
     provider: gitea
     name: ZinoHub
@@ -110,12 +91,6 @@ repos:
       - main
       - master
       - feature-*
-
-  blogv2:
-    provider: github
-    name: blogv2
-    allowed_refs:
-      - main
 
   zino-ci:
     provider: github
@@ -146,24 +121,6 @@ repos:
       - main-release
 
 checkouts:
-  marketplays-prod:
-    repo: marketplays
-    host: external-docker-host
-    cwd: /root/marketplays
-    sync_mode: none
-
-  fit-ai:
-    repo: Zfit-WorkOut-Planner
-    host: external-docker-host
-    cwd: /root/fit-ai
-    sync_mode: none
-
-  blogv2:
-    repo: blogv2
-    host: external-docker-host
-    cwd: /root/blog
-    sync_mode: none
-
   zinohub-alpine:
     repo: zinohub
     host: alpine-zinohub
@@ -231,37 +188,6 @@ checkouts:
     sync_mode: none
 
 targets:
-  marketplays:
-    checkout: marketplays-prod
-    executor: docker-compose
-    workdir: /root/marketplays
-    watch_paths:
-      - "**"
-    steps:
-      - docker-compose pull
-      - docker-compose down
-      - docker-compose up -d
-  fit-ai:
-    checkout: fit-ai
-    executor: docker-compose
-    workdir: /root/fit-ai
-    watch_paths:
-      - "**"
-    steps:
-      - docker-compose pull
-      - docker-compose down
-      - docker-compose up -d
-  blogv2:
-    checkout: blogv2
-    executor: docker-compose
-    workdir: /root/blog
-    watch_paths:
-      - "**"
-    steps:
-      - docker-compose pull
-      - docker-compose down
-      - docker-compose up -d
-
   zinohub:
     checkout: zinohub-alpine
     executor: openrc-build

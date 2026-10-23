@@ -390,11 +390,11 @@ func TestEngineSkipsGitSyncForCheckoutWithoutSync(t *testing.T) {
 
 	job, err := store.Create(context.Background(), jobs.Job{
 		Trigger:   "gitea-push",
-		Repo:      "marketplays",
-		Ref:       "feature-demo",
+		Repo:      "Zinodex",
+		Ref:       "main-release",
 		Status:    jobs.StatusPlanned,
-		Targets:   []string{"marketplays"},
-		Checkouts: []string{"marketplays-prod"},
+		Targets:   []string{"zinodex"},
+		Checkouts: []string{"zinodex-prod"},
 	})
 	if err != nil {
 		t.Fatalf("store.Create() error = %v", err)
@@ -405,11 +405,11 @@ func TestEngineSkipsGitSyncForCheckoutWithoutSync(t *testing.T) {
 	engine.timeout = 2 * time.Second
 
 	engine.run(job.ID, planner.Plan{
-		RepoKey:      "marketplays",
-		RepoName:     "marketplays",
-		Ref:          "feature-demo",
-		Targets:      []string{"marketplays"},
-		Checkouts:    []string{"marketplays-prod"},
+		RepoKey:      "zinodex",
+		RepoName:     "Zinodex",
+		Ref:          "main-release",
+		Targets:      []string{"zinodex"},
+		Checkouts:    []string{"zinodex-prod"},
 		ChangedPaths: []string{"Dockerfile"},
 	}, runtimeCfg.Snapshot().Config)
 

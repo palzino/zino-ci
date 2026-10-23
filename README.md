@@ -202,7 +202,7 @@ The sample `config.yml` models:
 - Nginx config test + reload
 - Selective Compose reconciliation for `obs` via `git-compose`, `service_paths`, and narrow `watch_paths`
 
-Repos referenced there include: `marketplays`, `Zfit-WorkOut-Planner`, `blogv2`, `ZinoHub` (key `zinohub`), `nginx-config`, and `obs`. Names in `repos.*.name` must match the webhook’s `repository.name` exactly.
+Repos referenced there are `ZinoHub` (key `zinohub`), `nginx-config`, `obs`, `zino-ci`, `zinobackups`, `zino-downloader`, and `Zinodex` (key `zinodex`). Names in `repos.*.name` must match the webhook’s `repository.name` exactly.
 
 ## Project layout
 
@@ -329,11 +329,11 @@ Repos define the source identity and allowed refs:
 
 ```yaml
 repos:
-  marketplays:
+  obs:
     provider: github
-    name: marketplays
+    name: obs
     allowed_refs:
-      - main
+      - master
       - feature-*
 ```
 
@@ -586,7 +586,7 @@ Important detail:
 - GitHub Actions should compute changed paths with `git diff` (or equivalent) and send them in `commits` / `head_commit`
 - sending commit metadata without `added`, `modified`, or `removed` arrays will produce a `no-op`
 
-That makes Actions a good fit for repos like `marketplays` where CI runs on GitHub and deployment happens elsewhere.
+The live zino-ci and OBS deployments use outbound polling; their deployment callbacks have been removed.
 
 ## Nginx example
 
