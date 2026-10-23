@@ -9,6 +9,7 @@ import (
 type Snapshot struct {
 	Config       *Config
 	WebhookToken string
+	GitHubToken  string
 	LoadedAt     time.Time
 }
 
@@ -17,6 +18,7 @@ type Runtime struct {
 	mu           sync.RWMutex
 	cfg          *Config
 	webhookToken string
+	githubToken  string
 	loadedAt     time.Time
 }
 
@@ -35,6 +37,7 @@ func LoadRuntime(path string) (*Runtime, error) {
 		path:         path,
 		cfg:          cfg,
 		webhookToken: webhookToken,
+		githubToken:  cfg.GitHubToken(),
 		loadedAt:     time.Now().UTC(),
 	}, nil
 }
@@ -46,6 +49,7 @@ func (r *Runtime) Snapshot() Snapshot {
 	return Snapshot{
 		Config:       r.cfg,
 		WebhookToken: r.webhookToken,
+		GitHubToken:  r.githubToken,
 		LoadedAt:     r.loadedAt,
 	}
 }
@@ -66,11 +70,13 @@ func (r *Runtime) Reload() (Snapshot, error) {
 
 	r.cfg = cfg
 	r.webhookToken = webhookToken
+	r.githubToken = cfg.GitHubToken()
 	r.loadedAt = time.Now().UTC()
 
 	return Snapshot{
 		Config:       r.cfg,
 		WebhookToken: r.webhookToken,
+		GitHubToken:  r.githubToken,
 		LoadedAt:     r.loadedAt,
 	}, nil
 }

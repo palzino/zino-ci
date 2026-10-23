@@ -2,7 +2,7 @@
 
 `zino-ci` is a lightweight deployment control plane for a small, known estate of services.
 
-It runs as a single Go service on a central VM, accepts authenticated webhook-style requests, maps them to predefined deployment targets, executes those targets over SSH, records the results, and exposes a small web UI for run history.
+It runs as a single Go service on a central VM, accepts authenticated webhook-style requests or polls configured GitHub branches, maps changes to predefined deployment targets, executes those targets over SSH, records the results, and exposes a small web UI for run history.
 
 This project is intentionally not a generic CI/CD platform. It does not run arbitrary user-supplied commands. It dispatches approved actions for approved services on approved hosts.
 
@@ -26,6 +26,7 @@ Many small self-hosted environments end up with deployments spread across:
 
 - Config-driven host, repo, checkout, and target inventory
 - Shared-token authenticated webhook ingress
+- Outbound GitHub polling for explicitly configured repo branches (no public ingress required)
 - Hot config reload with last-good-config fallback
 - **Path-based planning**: only targets whose `watch_paths` intersect the webhook’s changed-file list are rebuilt or deployed
 - Branch/ref allowlists with glob support such as `feature-*`
@@ -495,6 +496,47 @@ curl -X POST http://localhost:8080/webhooks/gitea \
 ```
 
 The same auth header is used for `POST /api/config/reload`.
+
+## GitHub polling (ZDX-29 Phase 1)
+
+The sample config enables outbound polling for `palzino/zino-ci` branch `main`
+every 60 seconds. It reuses the path planner, Postgres job history, and deploy
+executors. Only repos with explicit `poll_refs` are polled:
+
+```yaml
+github_poller:
+  enabled: true
+  interval_seconds: 60
+  token_env: ZINO_GITHUB_TOKEN
+
+repos:
+  zino-ci:
+    provider: github
+    owner: palzino
+    name: zino-ci
+    allowed_refs: [main]
+    poll_refs: [main]
+```
+
+Set `ZINO_GITHUB_TOKEN` in the service environment for private repositories
+(**Contents: read**). Public repositories can be polled without a token, subject
+to GitHub's unauthenticated rate limit. Conditional ETag requests avoid fetching
+unchanged branch data. Config and token values use the existing runtime reload
+mechanism.
+
+The cursor is the newest non-rejected persisted job's `after` SHA per repo and
+branch, including earlier webhook jobs. With no history, the first poll records
+a baseline `no-op`; subsequent changes produce `github-poll` jobs. Active jobs
+on that branch finish before the next deployment is planned. API/persistence
+failures retry on the next interval without moving the cursor. Renames include
+both paths. Force-push divergence and comparisons reaching GitHub's 300-file
+limit stop with an error to avoid incomplete path planning. Failed deploys are
+recorded without automatically retrying the same SHA.
+
+See [self-deployment bootstrap](PHASE0-SELF-DEPLOY.md) for the one manual install
+needed to give the existing service polling support and the live cutover checks.
+Other repositories opt in individually; `allowed_refs` alone does not enable
+polling.
 
 ## GitHub Actions usage
 

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"zino-ci/internal/logger"
 	"zino-ci/internal/mcpserver"
 	"zino-ci/internal/observability"
+	"zino-ci/internal/poller"
 )
 
 func main() {
@@ -69,6 +71,16 @@ func main() {
 	}()
 
 	engine := deploy.NewEngine(runtimeCfg, jobStore, deploy.SSHRunner{})
+	// Stop outbound polling before the store and telemetry providers close.
+	pollCtx, stopPolling := context.WithCancel(context.Background())
+	var pollWG sync.WaitGroup
+	pollWG.Go(func() {
+		poller.New(runtimeCfg, jobStore, engine, nil).Run(pollCtx)
+	})
+	defer func() {
+		stopPolling()
+		pollWG.Wait()
+	}()
 
 	mcpHandler := mcpserver.Handler(mcpserver.New(jobStore, obs.ServiceVersion, logger.Log))
 
@@ -110,6 +122,7 @@ func main() {
 	select {
 	case <-sigCtx.Done():
 		log.Printf("shutdown signal received")
+		stopPolling()
 	case err := <-serveErr:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("serve: %v", err)

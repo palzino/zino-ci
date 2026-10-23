@@ -21,6 +21,7 @@ var supportedExecutors = map[string]struct{}{
 
 type Config struct {
 	Server        ServerConfig            `yaml:"server"`
+	GitHubPoller  GitHubPollerConfig      `yaml:"github_poller"`
 	Auth          AuthConfig              `yaml:"auth"`
 	Observability ObservabilityConfig     `yaml:"obs"`
 	Email         EmailConfig             `yaml:"email"`
@@ -34,6 +35,12 @@ type Config struct {
 
 type ServerConfig struct {
 	ListenAddress string `yaml:"listen_address"`
+}
+
+type GitHubPollerConfig struct {
+	Enabled         bool   `yaml:"enabled"`
+	IntervalSeconds int    `yaml:"interval_seconds"`
+	TokenEnv        string `yaml:"token_env"`
 }
 
 type AuthConfig struct {
@@ -74,6 +81,8 @@ type Host struct {
 type Repo struct {
 	Provider    string   `yaml:"provider"`
 	Name        string   `yaml:"name"`
+	Owner       string   `yaml:"owner"`
+	PollRefs    []string `yaml:"poll_refs"`
 	AllowedRefs []string `yaml:"allowed_refs"`
 }
 
@@ -188,6 +197,12 @@ func (c *Config) WebhookToken() (string, error) {
 	return value, nil
 }
 
+// GitHubToken is optional for public repos. Private repos require a token with
+// Contents: read access, supplied through the service environment.
+func (c *Config) GitHubToken() string {
+	return strings.TrimSpace(os.Getenv(c.GitHubPoller.TokenEnv))
+}
+
 func (c *Config) WebhookTokenMatches(headerValue, token string) bool {
 	headerValue = strings.TrimSpace(headerValue)
 	token = strings.TrimSpace(token)
@@ -217,6 +232,12 @@ func (o ObservabilityConfig) CollectorEndpoint() string {
 }
 
 func (c *Config) applyDefaults() {
+	if c.GitHubPoller.IntervalSeconds == 0 {
+		c.GitHubPoller.IntervalSeconds = 60
+	}
+	if c.GitHubPoller.TokenEnv == "" {
+		c.GitHubPoller.TokenEnv = "ZINO_GITHUB_TOKEN"
+	}
 	if c.Server.ListenAddress == "" {
 		c.Server.ListenAddress = ":8080"
 	}
@@ -270,6 +291,7 @@ func (c *Config) applyDefaults() {
 
 func (c *Config) Validate() error {
 	var problems []string
+	problems = append(problems, c.validateGitHubPoller()...)
 
 	if strings.TrimSpace(c.Server.ListenAddress) == "" {
 		problems = append(problems, "server.listen_address is required")

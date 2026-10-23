@@ -6,6 +6,11 @@ auth:
   webhook_token_env: ZINO_DEPLOY_TOKEN
   webhook_token_prefix: Bearer
 
+github_poller:
+  enabled: true
+  interval_seconds: 60
+  token_env: ZINO_GITHUB_TOKEN # optional for public repos; Contents: read for private repos
+
 obs:
   service_name: zino-ci
   service_version: 1.0.0
@@ -113,6 +118,8 @@ repos:
   zino-ci:
     provider: github
     name: zino-ci          # webhook repository.name must be exactly "zino-ci"
+    owner: palzino
+    poll_refs: [main]
     allowed_refs:
       - main
 
