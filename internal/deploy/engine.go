@@ -220,7 +220,7 @@ func (e *Engine) execute(ctx context.Context, jobID string, plan planner.Plan, c
 		checkoutReady := true
 		var checkoutErr error
 		if checkout.RequiresSync() {
-			if err := e.syncCheckout(ctx, jobID, plan.RepoName, checkoutName, host, checkout.Cwd, plan.Ref); err != nil {
+			if err := e.syncCheckout(ctx, jobID, plan.RepoName, checkoutName, host, checkout.Cwd, plan.Ref, terraformRevision(cfg, targetNames, plan.After)); err != nil {
 				checkoutReady = false
 				checkoutErr = err
 				logger.Log.ErrorContext(ctx, "deployment_checkout_failed",
@@ -253,7 +253,7 @@ func (e *Engine) execute(ctx context.Context, jobID string, plan planner.Plan, c
 				continue
 			}
 
-			if err := e.executeTarget(ctx, jobID, plan.RepoName, plan.Ref, targetName, plan.ChangedPaths, preComposeServices[targetName], cfg); err != nil {
+			if err := e.executeTarget(ctx, jobID, plan.RepoName, plan.Ref, plan.After, targetName, plan.ChangedPaths, preComposeServices[targetName], cfg); err != nil {
 				failures = append(failures, targetFailure{
 					Target: targetName,
 					Reason: err.Error(),
@@ -313,7 +313,7 @@ func formatTargetFailures(failures []targetFailure) error {
 	return fmt.Errorf("%d target(s) failed: %s", len(failures), strings.Join(parts, "; "))
 }
 
-func (e *Engine) syncCheckout(ctx context.Context, jobID, repo, checkoutName string, host config.Host, cwd, ref string) error {
+func (e *Engine) syncCheckout(ctx context.Context, jobID, repo, checkoutName string, host config.Host, cwd, ref, revision string) error {
 	ctx, span := otel.Tracer(observability.TracerDeploy).Start(ctx, "deploy.checkout")
 	defer span.End()
 	span.SetAttributes(
@@ -323,13 +323,20 @@ func (e *Engine) syncCheckout(ctx context.Context, jobID, repo, checkoutName str
 		attribute.String("git.ref", ref),
 	)
 
+	resetCommand := "git reset --hard origin/" + shellQuote(ref)
+	if revision != "" {
+		if !gitRevisionRE.MatchString(revision) {
+			return fmt.Errorf("checkout %s: invalid Terraform revision", checkoutName)
+		}
+		resetCommand = "git reset --hard " + shellQuote(revision)
+	}
 	steps := []struct {
 		name    string
 		command string
 	}{
 		{name: "git fetch", command: "git fetch --all --prune"},
 		{name: "git checkout", command: fmt.Sprintf("git checkout %s", shellQuote(ref))},
-		{name: "git reset", command: fmt.Sprintf("git reset --hard origin/%s", shellQuote(ref))},
+		{name: "git reset", command: resetCommand},
 		{name: "git rev-parse", command: "git rev-parse HEAD"},
 	}
 
@@ -374,7 +381,7 @@ func (e *Engine) capturePreComposeServices(ctx context.Context, jobID string, pl
 	return pre
 }
 
-func (e *Engine) executeTarget(ctx context.Context, jobID, repo, ref, targetName string, changedPaths []string, preComposeServices []string, cfg *config.Config) (err error) {
+func (e *Engine) executeTarget(ctx context.Context, jobID, repo, ref, revision, targetName string, changedPaths []string, preComposeServices []string, cfg *config.Config) (err error) {
 	ctx, span := otel.Tracer(observability.TracerDeploy).Start(ctx, "deploy.target")
 	defer span.End()
 
@@ -476,6 +483,10 @@ func (e *Engine) executeTarget(ctx context.Context, jobID, repo, ref, targetName
 			return err
 		}
 		if _, err = e.runStep(ctx, jobID, repo, targetName, targetName, target.Checkout, "nginx reload", host, checkoutCfg.Cwd, target.ReloadCommand); err != nil {
+			return err
+		}
+	case "terraform":
+		if err = e.executeTerraform(ctx, jobID, repo, ref, revision, targetName, target, host, checkoutCfg.Cwd); err != nil {
 			return err
 		}
 	case "git-compose":

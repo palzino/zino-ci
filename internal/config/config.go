@@ -14,6 +14,7 @@ var supportedExecutors = map[string]struct{}{
 	"openrc-build":   {},
 	"systemd-build":  {},
 	"git-compose":    {},
+	"terraform":      {},
 	"nginx-git":      {},
 	"file-sync":      {},
 	"build-sync":     {},
@@ -95,6 +96,7 @@ type Checkout struct {
 }
 
 type Target struct {
+	Terraform         *Terraform          `yaml:"terraform"`
 	Checkout          string              `yaml:"checkout"`
 	Executor          string              `yaml:"executor"`
 	Service           string              `yaml:"service"`
@@ -379,6 +381,7 @@ func (c *Config) Validate() error {
 	}
 	for name, target := range c.Targets {
 		problems = append(problems, validateImageBuilds(name, target, c.Checkouts[target.Checkout])...)
+		problems = append(problems, validateTerraform(name, target, c.Checkouts[target.Checkout])...)
 		if _, ok := c.Checkouts[target.Checkout]; !ok {
 			problems = append(problems, fmt.Sprintf("targets.%s.checkout references unknown checkout %q", name, target.Checkout))
 		}
