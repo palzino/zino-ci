@@ -1,3 +1,4 @@
+# Applied by zino-ci on obs-a; GitHub pull requests run validation only.
 terraform {
   backend "http" {
     lock_method   = "POST"
@@ -176,6 +177,8 @@ resource "grafana_rule_group" "zino_ci_service_levels" {
     data {
       ref_id         = "A"
       datasource_uid = var.loki_datasource_uid
+      # Preserve the existing Grafana instant-query setting during CI cutover.
+      query_type = "instant"
 
       relative_time_range {
         from = 900

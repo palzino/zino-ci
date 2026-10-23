@@ -134,7 +134,7 @@ func TestPlanGiteaPushAllowsWildcardRefs(t *testing.T) {
 	plan, err := PlanGiteaPush(cfg, GiteaPushPayload{
 		Ref: "refs/heads/feature-search",
 		Repository: GiteaRepository{
-			Name: "marketplays",
+			Name: "obs",
 		},
 		Commits: []GiteaCommit{
 			{Modified: []string{"docker-compose.yml"}},
@@ -144,7 +144,7 @@ func TestPlanGiteaPushAllowsWildcardRefs(t *testing.T) {
 		t.Fatalf("PlanGiteaPush() error = %v", err)
 	}
 
-	if len(plan.Targets) != 1 || plan.Targets[0] != "marketplays" {
+	if len(plan.Targets) != 1 || plan.Targets[0] != "obs-prometheus" {
 		t.Fatalf("unexpected targets: %#v", plan.Targets)
 	}
 }
@@ -230,7 +230,7 @@ func TestPlanGiteaPushRejectsRefOutsideAllowedPatterns(t *testing.T) {
 	_, err = PlanGiteaPush(cfg, GiteaPushPayload{
 		Ref: "refs/heads/hotfix-search",
 		Repository: GiteaRepository{
-			Name: "marketplays",
+			Name: "obs",
 		},
 		Commits: []GiteaCommit{
 			{Modified: []string{"docker-compose.yml"}},

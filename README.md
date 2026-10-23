@@ -2,7 +2,7 @@
 
 `zino-ci` is a lightweight deployment control plane for a small, known estate of services.
 
-It runs as a single Go service on a central VM, accepts authenticated webhook-style requests, maps them to predefined deployment targets, executes those targets over SSH, records the results, and exposes a small web UI for run history.
+It runs as a single Go service on a central VM, accepts authenticated webhook-style requests or polls configured GitHub branches, maps changes to predefined deployment targets, executes those targets over SSH, records the results, and exposes a small web UI for run history.
 
 This project is intentionally not a generic CI/CD platform. It does not run arbitrary user-supplied commands. It dispatches approved actions for approved services on approved hosts.
 
@@ -26,6 +26,7 @@ Many small self-hosted environments end up with deployments spread across:
 
 - Config-driven host, repo, checkout, and target inventory
 - Shared-token authenticated webhook ingress
+- Outbound GitHub polling for explicitly configured repo branches (no public ingress required)
 - Hot config reload with last-good-config fallback
 - **Path-based planning**: only targets whose `watch_paths` intersect the webhook’s changed-file list are rebuilt or deployed
 - Branch/ref allowlists with glob support such as `feature-*`
@@ -130,6 +131,31 @@ The `broker-api` target uses Ubuntu + systemd: build in `stack/downloading/downl
 - `nginx-git` — `config_test_command` then `reload_command` from the checkout `cwd` (after git sync). With `certbot_domain_suffix`, also installs certificates for new service configs and pushes Certbot's config edits back to Git (see below).
 - `git-compose` — after sync, reconciles Compose from checkout `cwd`. `allowed_services` is a permission ceiling. Path hits under `service_paths` do a scoped `up -d` (no orphan prune). Compose-file / `reconcile_all_paths` changes do a topology reconcile: `desired = compose config --services ∩ allowed_services`, then `up -d --remove-orphans <desired>`; removed services are audited on the job and allowlist drift is warned.
 
+## LAN image builds for Compose
+
+`git-compose` targets can declare `image_builds` for approved services:
+
+```yaml
+image_builds:
+  - service: telegram-agent
+    context: telegram-agent
+    image: gitea.palvir.dev/palzino/obs
+    platform: linux/amd64
+```
+
+The build runs over SSH on the checkout host after git sync, under the checkout
+lock. Only selected services are built; changing Loki does not rebuild the
+Telegram agent. After Docker builds successfully, zino-ci pushes `<image>:<sha>`,
+reads the registry digest, and supplies `<image>@sha256:...` through a temporary
+Compose override. Job steps record the source revision and digest. The override
+is removed after Compose finishes. Build or push failure prevents `compose up`.
+
+OBS builds on obs-a (`192.168.0.243`) with its existing Docker registry login.
+Its multi-stage Dockerfile runs frozen dependency installation, type checking,
+and unit tests before producing the runtime image. GitHub Actions retains code
+checks but no registry publishing or deployment callbacks. Registry credentials
+stay in the host's Docker configuration, outside git and job logs.
+
 ## Target HTTP hooks
 
 Targets can define local HTTP hooks around executor work:
@@ -176,7 +202,7 @@ The sample `config.yml` models:
 - Nginx config test + reload
 - Selective Compose reconciliation for `obs` via `git-compose`, `service_paths`, and narrow `watch_paths`
 
-Repos referenced there include: `marketplays`, `Zfit-WorkOut-Planner`, `blogv2`, `ZinoHub` (key `zinohub`), `nginx-config`, and `obs`. Names in `repos.*.name` must match the webhook’s `repository.name` exactly.
+Repos referenced there are `ZinoHub` (key `zinohub`), `nginx-config`, `obs`, `zino-ci`, `zinobackups`, `zino-downloader`, and `Zinodex` (key `zinodex`). Names in `repos.*.name` must match the webhook’s `repository.name` exactly.
 
 ## Project layout
 
@@ -303,11 +329,11 @@ Repos define the source identity and allowed refs:
 
 ```yaml
 repos:
-  marketplays:
+  obs:
     provider: github
-    name: marketplays
+    name: obs
     allowed_refs:
-      - main
+      - master
       - feature-*
 ```
 
@@ -496,6 +522,60 @@ curl -X POST http://localhost:8080/webhooks/gitea \
 
 The same auth header is used for `POST /api/config/reload`.
 
+## GitHub polling (ZDX-29 Phase 1)
+
+The sample config polls `palzino/zino-ci` branch `main` and `palzino/obs` branch
+`master` every 60 seconds. It reuses the path planner, Postgres job history, and deploy
+executors. Only repos with explicit `poll_refs` are polled:
+
+```yaml
+github_poller:
+  enabled: true
+  interval_seconds: 60
+  token_env: ZINO_GITHUB_TOKEN
+
+repos:
+  zino-ci:
+    provider: github
+    owner: palzino
+    name: zino-ci
+    allowed_refs: [main]
+    poll_refs: [main]
+  obs:
+    provider: github
+    owner: palzino
+    name: obs
+    allowed_refs: [master]
+    poll_refs: [master]
+```
+
+Set `ZINO_GITHUB_TOKEN` in the service environment for private repositories
+(**Contents: read**). Public repositories can be polled without a token, subject
+to GitHub's unauthenticated rate limit. Conditional ETag requests avoid fetching
+unchanged branch data. Config and token values use the existing runtime reload
+mechanism.
+
+`poll_workflow` optionally names an Actions workflow file. Before deploying a
+new SHA, the poller requires its latest `push` run for that branch and SHA to
+complete successfully. Missing, queued, running, failed, or cancelled runs leave
+the cursor unchanged; a successful rerun can unblock it. This requires **Actions:
+read** in addition to **Contents: read**. OBS has no workflow gate: its Telegram-agent image is built and pushed inside
+the LAN before Compose runs, using the checkout host's Docker login.
+
+The cursor is the newest non-rejected persisted job's `after` SHA per repo and
+branch, including earlier webhook jobs. With no history, the first poll records
+a baseline `no-op`; subsequent changes produce `github-poll` jobs. Active jobs
+on that branch finish before the next deployment is planned. API/persistence
+failures retry on the next interval without moving the cursor. Renames include
+both paths. Force-push divergence and comparisons reaching GitHub's 300-file
+limit stop with an error to avoid incomplete path planning. Failed deploys are
+recorded without automatically retrying the same SHA.
+
+See [self-deployment bootstrap](PHASE0-SELF-DEPLOY.md) for the one manual install
+needed to give the existing service polling support and the live cutover checks.
+Other repositories opt in individually; `allowed_refs` alone does not enable
+polling.
+
 ## GitHub Actions usage
 
 `zino-ci` can be triggered from GitHub Actions as the CD step after a successful build.
@@ -506,7 +586,7 @@ Important detail:
 - GitHub Actions should compute changed paths with `git diff` (or equivalent) and send them in `commits` / `head_commit`
 - sending commit metadata without `added`, `modified`, or `removed` arrays will produce a `no-op`
 
-That makes Actions a good fit for repos like `marketplays` where CI runs on GitHub and deployment happens elsewhere.
+The live zino-ci and OBS deployments use outbound polling; their deployment callbacks have been removed.
 
 ## Nginx example
 
@@ -672,3 +752,42 @@ The codebase is small and intentionally straightforward. The easiest way to unde
 ## Status
 
 `zino-ci` is already usable as a deployment dispatcher today. The remaining work is mostly hardening and provider-specific polish, not basic architecture.
+
+## LAN Terraform
+
+The `terraform` executor runs approved Grafana roots in the digest-pinned
+`go-ci` image on obs-a. `terraform-obs` watches `grafana-dashboards/**` on OBS
+`master`; `terraform-zino-ci` watches `monitoring/**` on zino-ci `main`. Other
+branches cannot select these targets. Each target requires one exact
+`allowed_refs` branch, a relative `terraform.root`, an immutable `image`, an
+absolute `env_file` outside the checkout, and a stable `state_key`. `apply`
+defaults to false for plan-only onboarding.
+
+Credentials live in `/etc/zino-ci/terraform/{obs,zino-ci}.env` on obs-a, owned
+by root with mode 0600. Files use Docker env-file syntax, without `export`.
+Required variables are `TF_VAR_grafana_url`, `TF_VAR_grafana_auth`,
+`TF_HTTP_ADDRESS`, `TF_HTTP_LOCK_ADDRESS`, `TF_HTTP_UNLOCK_ADDRESS`,
+`TF_HTTP_USERNAME`, `TF_HTTP_PASSWORD`, `TF_HTTP_LOCK_METHOD=POST`, and
+`TF_HTTP_UNLOCK_METHOD=DELETE`. Keep the existing backend addresses: the
+executor refuses missing or empty state rather than creating a replacement.
+
+Jobs pin the checkout to the triggering SHA, hold the checkout and state locks,
+and run fmt, readonly-lockfile init, validate, saved-plan creation and (when
+enabled) apply of that same plan. Backend locking remains enabled with a five
+minute lock timeout. The source mount is read-only. Temporary provider data,
+backend metadata and sensitive plans stay in container tmpfs and are removed
+with the container. Cancellation interrupts Terraform before forced cleanup;
+a backend lock left by a host crash still requires normal operator inspection
+and recovery, never automatic force-unlock.
+
+Job output includes the source SHA, image digest, phase results and aggregate
+create/update/delete/import counts. Raw Terraform output is suppressed because
+provider errors and plans can contain credentials. A failed job is terminal;
+fix the cause and submit a new commit affecting that Terraform root to retry. Polling does not retry failed deployments automatically.
+
+GitHub Terraform workflows perform credential-free formatting, backend-disabled
+initialization and validation on pull requests. They no longer access LAN state,
+upload saved plans or apply. Authenticated plans run on obs-a after merge to the
+approved deployment branch; PRs do not receive a live-state plan. Provider
+updates must explicitly update the committed lock file (including linux_amd64
+checksums); the deployment executor never upgrades providers.

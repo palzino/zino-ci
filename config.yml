@@ -6,6 +6,11 @@ auth:
   webhook_token_env: ZINO_DEPLOY_TOKEN
   webhook_token_prefix: Bearer
 
+github_poller:
+  enabled: true
+  interval_seconds: 60
+  token_env: ZINO_GITHUB_TOKEN # optional for public repos; Contents: read for private repos
+
 obs:
   service_name: zino-ci
   service_version: 1.0.0
@@ -26,12 +31,6 @@ database:
   url: postgres://zinohub:password123!@192.168.0.33:5432/zino-ci?sslmode=false
 
 hosts:
-  external-docker-host:
-    address: 192.168.1.16
-    transport: ssh
-    user: root
-    capabilities: [git, docker-compose, docker]
-
   alpine-zinohub:
     address: 192.168.0.33
     transport: ssh
@@ -69,19 +68,6 @@ hosts:
     capabilities: [docker-compose]
 
 repos:
-  marketplays:
-    provider: github
-    name: marketplays
-    allowed_refs:
-      - main
-      - feature-*
-  Zfit-WorkOut-Planner:
-    provider: github
-    name: Zfit-WorkOut-Planner
-    allowed_refs:
-      - main
-      - feature-*
-
   zinohub:
     provider: gitea
     name: ZinoHub
@@ -99,20 +85,18 @@ repos:
   obs:
     provider: github
     name: obs
+    owner: palzino
+    poll_refs: [master]
     allowed_refs:
       - main
       - master
       - feature-*
 
-  blogv2:
-    provider: github
-    name: blogv2
-    allowed_refs:
-      - main
-
   zino-ci:
     provider: github
     name: zino-ci          # webhook repository.name must be exactly "zino-ci"
+    owner: palzino
+    poll_refs: [main]
     allowed_refs:
       - main
 
@@ -137,24 +121,6 @@ repos:
       - main-release
 
 checkouts:
-  marketplays-prod:
-    repo: marketplays
-    host: external-docker-host
-    cwd: /root/marketplays
-    sync_mode: none
-
-  fit-ai:
-    repo: Zfit-WorkOut-Planner
-    host: external-docker-host
-    cwd: /root/fit-ai
-    sync_mode: none
-
-  blogv2:
-    repo: blogv2
-    host: external-docker-host
-    cwd: /root/blog
-    sync_mode: none
-
   zinohub-alpine:
     repo: zinohub
     host: alpine-zinohub
@@ -222,37 +188,6 @@ checkouts:
     sync_mode: none
 
 targets:
-  marketplays:
-    checkout: marketplays-prod
-    executor: docker-compose
-    workdir: /root/marketplays
-    watch_paths:
-      - "**"
-    steps:
-      - docker-compose pull
-      - docker-compose down
-      - docker-compose up -d
-  fit-ai:
-    checkout: fit-ai
-    executor: docker-compose
-    workdir: /root/fit-ai
-    watch_paths:
-      - "**"
-    steps:
-      - docker-compose pull
-      - docker-compose down
-      - docker-compose up -d
-  blogv2:
-    checkout: blogv2
-    executor: docker-compose
-    workdir: /root/blog
-    watch_paths:
-      - "**"
-    steps:
-      - docker-compose pull
-      - docker-compose down
-      - docker-compose up -d
-
   zinohub:
     checkout: zinohub-alpine
     executor: openrc-build
@@ -618,9 +553,40 @@ targets:
     config_test_command: nginx -t
     reload_command: service nginx restart
 
+  terraform-obs:
+    checkout: obs-stack
+    executor: terraform
+    allowed_refs: [master]
+    watch_paths:
+      - grafana-dashboards/**
+    terraform:
+      root: grafana-dashboards
+      image: gitea.palvir.dev/palzino/go-ci@sha256:52a81107ff6a9471653b68cf8225a096c61ef44172c9313c333e57c374fc2991
+      env_file: /etc/zino-ci/terraform/obs.env
+      state_key: obs-grafana
+      apply: true
+
+  terraform-zino-ci:
+    checkout: zino-ci-prod
+    executor: terraform
+    allowed_refs: [main]
+    watch_paths:
+      - monitoring/**
+    terraform:
+      root: monitoring
+      image: gitea.palvir.dev/palzino/go-ci@sha256:52a81107ff6a9471653b68cf8225a096c61ef44172c9313c333e57c374fc2991
+      env_file: /etc/zino-ci/terraform/zino-ci.env
+      state_key: zino-ci-monitoring
+      apply: true
+
   obs-prometheus:
     checkout: obs-stack
     executor: git-compose
+    image_builds:
+      - service: telegram-agent
+        context: telegram-agent
+        image: gitea.palvir.dev/palzino/obs
+        platform: linux/amd64
     watch_paths:
       - docker-compose.yml
       - alloy/**

@@ -15,6 +15,7 @@ var supportedExecutors = map[string]struct{}{
 	"openrc-build":   {},
 	"systemd-build":  {},
 	"git-compose":    {},
+	"terraform":      {},
 	"nginx-git":      {},
 	"file-sync":      {},
 	"build-sync":     {},
@@ -24,6 +25,7 @@ var certbotZone = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0
 
 type Config struct {
 	Server        ServerConfig            `yaml:"server"`
+	GitHubPoller  GitHubPollerConfig      `yaml:"github_poller"`
 	Auth          AuthConfig              `yaml:"auth"`
 	Observability ObservabilityConfig     `yaml:"obs"`
 	Email         EmailConfig             `yaml:"email"`
@@ -37,6 +39,12 @@ type Config struct {
 
 type ServerConfig struct {
 	ListenAddress string `yaml:"listen_address"`
+}
+
+type GitHubPollerConfig struct {
+	Enabled         bool   `yaml:"enabled"`
+	IntervalSeconds int    `yaml:"interval_seconds"`
+	TokenEnv        string `yaml:"token_env"`
 }
 
 type AuthConfig struct {
@@ -75,9 +83,12 @@ type Host struct {
 }
 
 type Repo struct {
-	Provider    string   `yaml:"provider"`
-	Name        string   `yaml:"name"`
-	AllowedRefs []string `yaml:"allowed_refs"`
+	Provider     string   `yaml:"provider"`
+	Name         string   `yaml:"name"`
+	Owner        string   `yaml:"owner"`
+	PollRefs     []string `yaml:"poll_refs"`
+	PollWorkflow string   `yaml:"poll_workflow"`
+	AllowedRefs  []string `yaml:"allowed_refs"`
 }
 
 type Checkout struct {
@@ -88,6 +99,7 @@ type Checkout struct {
 }
 
 type Target struct {
+	Terraform           *Terraform          `yaml:"terraform"`
 	Checkout            string              `yaml:"checkout"`
 	Executor            string              `yaml:"executor"`
 	Service             string              `yaml:"service"`
@@ -111,6 +123,16 @@ type Target struct {
 	PreWaitHTTP         []HTTPWait          `yaml:"pre_wait_http"`
 	PostWaitHTTP        []HTTPWait          `yaml:"post_wait_http"`
 	PostHTTP            []HTTPAction        `yaml:"post_http"`
+	ImageBuilds         []ImageBuild        `yaml:"image_builds"`
+}
+
+// ImageBuild builds one allowed Compose service on its checkout host, then
+// pushes a commit-tagged image for deployment by immutable digest.
+type ImageBuild struct {
+	Service  string `yaml:"service"`
+	Context  string `yaml:"context"`
+	Image    string `yaml:"image"`
+	Platform string `yaml:"platform"`
 }
 
 type ServiceControl struct {
@@ -192,6 +214,12 @@ func (c *Config) WebhookToken() (string, error) {
 	return value, nil
 }
 
+// GitHubToken is optional for public repos. Private repos require a token with
+// Contents: read access, supplied through the service environment.
+func (c *Config) GitHubToken() string {
+	return strings.TrimSpace(os.Getenv(c.GitHubPoller.TokenEnv))
+}
+
 func (c *Config) WebhookTokenMatches(headerValue, token string) bool {
 	headerValue = strings.TrimSpace(headerValue)
 	token = strings.TrimSpace(token)
@@ -221,6 +249,12 @@ func (o ObservabilityConfig) CollectorEndpoint() string {
 }
 
 func (c *Config) applyDefaults() {
+	if c.GitHubPoller.IntervalSeconds == 0 {
+		c.GitHubPoller.IntervalSeconds = 60
+	}
+	if c.GitHubPoller.TokenEnv == "" {
+		c.GitHubPoller.TokenEnv = "ZINO_GITHUB_TOKEN"
+	}
 	if c.Server.ListenAddress == "" {
 		c.Server.ListenAddress = ":8080"
 	}
@@ -274,6 +308,7 @@ func (c *Config) applyDefaults() {
 
 func (c *Config) Validate() error {
 	var problems []string
+	problems = append(problems, c.validateGitHubPoller()...)
 
 	if strings.TrimSpace(c.Server.ListenAddress) == "" {
 		problems = append(problems, "server.listen_address is required")
@@ -349,6 +384,8 @@ func (c *Config) Validate() error {
 		problems = append(problems, "at least one target is required")
 	}
 	for name, target := range c.Targets {
+		problems = append(problems, validateImageBuilds(name, target, c.Checkouts[target.Checkout])...)
+		problems = append(problems, validateTerraform(name, target, c.Checkouts[target.Checkout])...)
 		if _, ok := c.Checkouts[target.Checkout]; !ok {
 			problems = append(problems, fmt.Sprintf("targets.%s.checkout references unknown checkout %q", name, target.Checkout))
 		}
