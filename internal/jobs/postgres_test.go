@@ -119,6 +119,91 @@ func TestPostgresReclaimSelfDeployAndOthers(t *testing.T) {
 	}
 }
 
+// Round-trips the new outcome columns through Postgres: reject_kind and
+// target_results must survive Create/Get/Update, and the summary queries must
+// apply the gating rule and keep legacy rows visible. A unique repo scopes the
+// summary assertions away from any pre-existing rows in the live table.
+func TestPostgresOutcomesRoundTripAndSummaries(t *testing.T) {
+	store := openLiveStore(t)
+	ctx := context.Background()
+	repo := "zino-ci-outcomes-test"
+
+	gated, err := store.Create(ctx, Job{
+		Trigger: "test",
+		Repo:    repo,
+		Ref:     "main",
+		Status:  StatusRejected,
+		Message: `ref "refs/heads/feature" is not allowed for repo "` + repo + `"`,
+		// Imported legacy jobs have no RejectKind. Creation must classify
+		// them so SQL visibility agrees with Job.RejectionKind.
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	legacy, err := store.Create(ctx, Job{
+		Trigger: "test",
+		Repo:    repo,
+		Ref:     "legacy",
+		Status:  StatusRejected,
+		Message: "some ancient refusal",
+	})
+	if err != nil {
+		t.Fatalf("Create legacy: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = store.db.ExecContext(context.Background(), `DELETE FROM jobs WHERE id = $1 OR id = $2`, gated.ID, legacy.ID)
+	})
+
+	if _, err := store.Update(ctx, gated.ID, func(job *Job) error {
+		job.TargetResults = []TargetResult{
+			{Target: "tf", Status: TargetFailed, Note: "terraform plan failed"},
+			{Target: "web", Status: TargetSucceeded},
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+
+	got, ok, err := store.Get(ctx, gated.ID)
+	if err != nil || !ok {
+		t.Fatalf("Get: ok=%v err=%v", ok, err)
+	}
+	if len(got.TargetResults) != 2 || got.TargetResults[0].Target != "tf" || got.TargetResults[0].Status != TargetFailed {
+		t.Fatalf("target results did not round-trip: %#v", got.TargetResults)
+	}
+
+	// Expected gating hidden by default, visible on request, legacy visible.
+	hidden, err := store.ListSummaries(ctx, SummaryQuery{Repo: repo, Statuses: []Status{StatusRejected}})
+	if err != nil {
+		t.Fatalf("ListSummaries: %v", err)
+	}
+	if len(hidden) != 1 || hidden[0].ID != legacy.ID {
+		t.Fatalf("expected only the legacy rejection visible, got %v", ids(hidden))
+	}
+	shown, err := store.ListSummaries(ctx, SummaryQuery{Repo: repo, Statuses: []Status{StatusRejected}, IncludeGating: true})
+	if err != nil {
+		t.Fatalf("ListSummaries: %v", err)
+	}
+	if len(shown) != 2 {
+		t.Fatalf("expected both rejections with IncludeGating, got %d rows", len(shown))
+	}
+	filtered, err := store.ListSummaries(ctx, SummaryQuery{Repo: repo, Ref: "LEG", IncludeGating: true})
+	if err != nil || len(filtered) != 1 || filtered[0].ID != legacy.ID {
+		t.Fatalf("case-insensitive ref filter: jobs=%v err=%v", ids(filtered), err)
+	}
+
+	counts, err := store.SummaryCounts(ctx, SummaryQuery{Repo: repo, Statuses: []Status{StatusRejected}})
+	if err != nil {
+		t.Fatalf("SummaryCounts: %v", err)
+	}
+	if counts.All != 2 || counts.HiddenGating != 1 || counts.Matching != 1 {
+		t.Fatalf("counts = %+v, want All=2 HiddenGating=1 Matching=1", counts)
+	}
+	if len(counts.Repos) != 1 || counts.Repos[0] != repo {
+		t.Fatalf("Repos = %v, want only %q", counts.Repos, repo)
+	}
+}
+
 func TestPostgresImportWhenEmptyAndSkipWhenNonEmpty(t *testing.T) {
 	store := openLiveStore(t)
 	ctx := context.Background()

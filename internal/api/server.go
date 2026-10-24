@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -38,23 +41,117 @@ type executor interface {
 	Start(ctx context.Context, jobID string, plan planner.Plan)
 }
 
-type indexView struct {
-	GeneratedAt time.Time
-	Stats       dashboardStats
-	Jobs        []jobs.Job
-	Active      []jobs.Job
-	Latest      *jobs.Job
-	Poll        poller.Status
+const (
+	// prefsCookie stores dashboard preferences browser-locally. Filter state
+	// deliberately never lives in URLs so ordinary job links stay shareable.
+	prefsCookie = "zino_prefs"
+	// defaultTheme is Neostyle, the original console look.
+	defaultTheme = "neostyle"
+	jobsPerPage  = 25
+	// maxFilterLen caps cookie-provided filter text before it reaches
+	// templates or queries.
+	maxFilterLen = 120
+	// maxFilterPage bounds the cookie page number.
+	maxFilterPage = 100000
+)
+
+// validThemes lists the complete themes served on every page.
+var validThemes = []string{"neostyle", "candy", "barbie"}
+
+// uiPrefs holds presentation state persisted in a browser-local cookie. The
+// server renders from it directly, so filters, theme, and page survive the
+// auto-refresh without ever touching the URL.
+type uiPrefs struct {
+	Theme      string
+	Repo       string
+	Status     string
+	Ref        string
+	ShowGating bool
+	WrapOutput bool
+	Page       int
 }
 
-type dashboardStats struct {
-	Total     int
-	Planned   int
-	Running   int
-	Succeeded int
-	Failed    int
-	NoOp      int
-	Rejected  int
+func defaultPrefs() uiPrefs {
+	return uiPrefs{Theme: defaultTheme, Page: 1, WrapOutput: true}
+}
+
+func validStatusFilter(status string) bool {
+	switch jobs.Status(status) {
+	case "", jobs.StatusPlanned, jobs.StatusRunning, jobs.StatusSucceeded,
+		jobs.StatusFailed, jobs.StatusNoOp, jobs.StatusRejected:
+		return true
+	}
+	return false
+}
+
+// readPrefs parses the preferences cookie. Malformed or unknown values fall
+// back to defaults instead of erroring; cookies are advisory UI state. Values
+// are "|" separated entries of key=percent-encoded-value written by uiScript.
+func readPrefs(r *http.Request) uiPrefs {
+	prefs := defaultPrefs()
+	cookie, err := r.Cookie(prefsCookie)
+	if err != nil || cookie.Value == "" {
+		return prefs
+	}
+	for part := range strings.SplitSeq(cookie.Value, "|") {
+		key, raw, found := strings.Cut(part, "=")
+		if !found {
+			continue
+		}
+		value, err := url.QueryUnescape(raw)
+		if err != nil {
+			continue
+		}
+		switch key {
+		case "theme":
+			if slices.Contains(validThemes, value) {
+				prefs.Theme = value
+			}
+		case "repo":
+			if value != "" && len(value) <= maxFilterLen {
+				prefs.Repo = value
+			}
+		case "status":
+			if validStatusFilter(value) {
+				prefs.Status = value
+			}
+		case "ref":
+			if len(value) <= maxFilterLen {
+				prefs.Ref = value
+			}
+		case "gating":
+			prefs.ShowGating = value == "1"
+		case "wrap":
+			prefs.WrapOutput = value != "0"
+		case "page":
+			if page, err := strconv.Atoi(value); err == nil && page >= 1 && page <= maxFilterPage {
+				prefs.Page = page
+			}
+		}
+	}
+	return prefs
+}
+
+type indexView struct {
+	GeneratedAt time.Time
+	Prefs       uiPrefs
+	Counts      jobs.SummaryCounts
+	Jobs        []jobs.Job
+	Active      []jobs.Job
+	// Latest is the newest meaningful deployment outcome (a job that actually
+	// executed: succeeded or failed). Rejected pushes and no-ops are planner
+	// bookkeeping, not deployment results, so they never pose as the headline.
+	Latest *jobs.Job
+	Poll   poller.Status
+	Page   pageInfo
+}
+
+type pageInfo struct {
+	Number   int
+	From     int
+	To       int
+	Total    int
+	PageSize int
 }
 
 type detailView struct {
@@ -62,6 +159,11 @@ type detailView struct {
 	TraceID        string
 	SucceededSteps int
 	FailedSteps    int
+	// Outcomes maps every planned target to its recorded deployment result;
+	// targets without a stored result surface as unknown.
+	Outcomes      []jobs.TargetResult
+	OutcomesKnown bool
+	Prefs         uiPrefs
 }
 
 type jobView struct {
@@ -95,6 +197,10 @@ func NewServer(runtime *config.Runtime, jobStore jobs.Store, exec executor, mcpH
 		"shortCommit":  shortCommit,
 		"elapsed":      elapsed,
 		"join":         strings.Join,
+		"minus":        func(a, b int) int { return a - b },
+		"plus":         func(a, b int) int { return a + b },
+		"uiStyle":      func() template.CSS { return uiStylesheet },
+		"uiScript":     func() template.JS { return uiScript },
 	}
 
 	s := &Server{
@@ -173,18 +279,92 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleIndex renders the dashboard from a paged summary query plus cookie
+// preferences. It never reads full steps or changed paths, and it keeps every
+// job record reachable through paging — nothing is filtered away permanently.
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
-	jobsList, err := s.jobStore.List(r.Context())
+	prefs := readPrefs(r)
+
+	// Expected branch gating is hidden by default. It reappears when the
+	// operator opts in, or explicitly asks for the rejected status.
+	includeGating := prefs.ShowGating || prefs.Status == string(jobs.StatusRejected)
+
+	query := jobs.SummaryQuery{
+		Repo:          prefs.Repo,
+		Ref:           prefs.Ref,
+		IncludeGating: includeGating,
+	}
+	if prefs.Status != "" {
+		query.Statuses = []jobs.Status{jobs.Status(prefs.Status)}
+	}
+
+	counts, err := s.jobStore.SummaryCounts(r.Context(), query)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+
+	// Clamp the cookie page into range so stale page numbers stay harmless.
+	maxPage := 1
+	if counts.Matching > 0 {
+		maxPage = (counts.Matching + jobsPerPage - 1) / jobsPerPage
+	}
+	if prefs.Page > maxPage {
+		prefs.Page = maxPage
+	}
+
+	query.Limit = jobsPerPage
+	query.Offset = (prefs.Page - 1) * jobsPerPage
+	summaries, err := s.jobStore.ListSummaries(r.Context(), query)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	active, err := s.jobStore.ListSummaries(r.Context(), jobs.SummaryQuery{
+		Statuses:      []jobs.Status{jobs.StatusPlanned, jobs.StatusRunning},
+		IncludeGating: true,
+		Limit:         24,
+	})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	// The headline outcome is the newest job that actually deployed.
+	outcomes, err := s.jobStore.ListSummaries(r.Context(), jobs.SummaryQuery{
+		Statuses:      []jobs.Status{jobs.StatusSucceeded, jobs.StatusFailed},
+		IncludeGating: true,
+		Limit:         1,
+	})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	var latest *jobs.Job
+	if len(outcomes) > 0 {
+		latest = &outcomes[0]
+	}
+
+	from := 0
+	if len(summaries) > 0 {
+		from = query.Offset + 1
+	}
+
 	view := indexView{
 		GeneratedAt: time.Now().UTC(),
-		Stats:       buildStats(jobsList),
-		Jobs:        jobsList,
-		Active:      activeJobs(jobsList),
-		Latest:      latestJob(jobsList),
+		Prefs:       prefs,
+		Counts:      counts,
+		Jobs:        summaries,
+		Active:      active,
+		Latest:      latest,
+		Page: pageInfo{
+			Number:   prefs.Page,
+			From:     from,
+			To:       query.Offset + len(summaries),
+			Total:    counts.Matching,
+			PageSize: jobsPerPage,
+		},
 	}
 	if s.poll != nil {
 		view.Poll = s.poll.Status()
@@ -227,11 +407,29 @@ func (s *Server) handleJobDetail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	succeeded, failed := stepCounts(job.Steps)
+
+	// Present per-target outcomes conservatively: every planned target without
+	// a stored result stays unknown instead of being inferred from messages.
+	outcomes := make([]jobs.TargetResult, 0, len(job.Targets))
+	for _, target := range job.Targets {
+		outcome := jobs.TargetResult{Target: target, Status: jobs.TargetUnknown}
+		for _, recorded := range job.TargetResults {
+			if recorded.Target == target {
+				outcome = recorded
+				break
+			}
+		}
+		outcomes = append(outcomes, outcome)
+	}
+
 	if err := s.detailTmpl.Execute(w, detailView{
 		Job:            job,
 		TraceID:        observability.TraceIDFromTraceparent(job.Traceparent),
 		SucceededSteps: succeeded,
 		FailedSteps:    failed,
+		Outcomes:       outcomes,
+		OutcomesKnown:  len(job.TargetResults) > 0,
+		Prefs:          readPrefs(r),
 	}); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
@@ -311,6 +509,7 @@ func (s *Server) handleGiteaWebhook(w http.ResponseWriter, r *http.Request) {
 			After:        payload.After,
 			Status:       jobs.StatusRejected,
 			Message:      err.Error(),
+			RejectKind:   string(planner.RejectionKindOf(err)),
 			Traceparent:  carrier["traceparent"],
 			ChangedPaths: planner.ChangedPaths(payload),
 		})
@@ -339,6 +538,7 @@ func (s *Server) handleGiteaWebhook(w http.ResponseWriter, r *http.Request) {
 			"ref", ref,
 			"git_after", payload.After,
 			"reason", err.Error(),
+			"reject_kind", string(planner.RejectionKindOf(err)),
 			"changed_paths", planner.ChangedPaths(payload),
 		)
 
@@ -468,48 +668,6 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (config.Sn
 	return snapshot, ""
 }
 
-func buildStats(items []jobs.Job) dashboardStats {
-	stats := dashboardStats{Total: len(items)}
-	for _, job := range items {
-		switch job.Status {
-		case jobs.StatusPlanned:
-			stats.Planned++
-		case jobs.StatusRunning:
-			stats.Running++
-		case jobs.StatusSucceeded:
-			stats.Succeeded++
-		case jobs.StatusFailed:
-			stats.Failed++
-		case jobs.StatusNoOp:
-			stats.NoOp++
-		case jobs.StatusRejected:
-			stats.Rejected++
-		}
-	}
-
-	return stats
-}
-
-func latestJob(items []jobs.Job) *jobs.Job {
-	if len(items) == 0 {
-		return nil
-	}
-
-	job := items[0]
-	return &job
-}
-
-func activeJobs(items []jobs.Job) []jobs.Job {
-	active := make([]jobs.Job, 0, len(items))
-	for _, job := range items {
-		if job.Status == jobs.StatusPlanned || job.Status == jobs.StatusRunning {
-			active = append(active, job)
-		}
-	}
-
-	return active
-}
-
 func stepCounts(steps []jobs.Step) (succeeded, failed int) {
 	for _, step := range steps {
 		switch step.Status {
@@ -585,579 +743,882 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	}
 }
 
+// uiStylesheet is the single shared stylesheet for the dashboard and job
+// detail pages. All colors, fonts, radii, and decoration levels come from the
+// semantic custom properties defined per theme below, so every theme is
+// complete on every page without duplicating component CSS.
+//
+// Neostyle intentionally preserves the original console palette (true-black
+// void, NERV orange labels, phosphor green data, cyan wireframes, red alerts,
+// CRT scanlines and measurement grids). Candy Dark is a dark plum/lilac/mint
+// variant; Barbie Pink is a light pink/magenta variant. Statuses always pair a
+// text label with a distinct glyph so color is never the only signal.
+const uiStylesheet = `
+:root, [data-theme="neostyle"] {
+  --bg: #000000;
+  --bg-glow-1: rgba(255, 152, 48, 0.08);
+  --bg-glow-2: rgba(32, 240, 255, 0.08);
+  --surface: #0a0a08;
+  --surface-raised: #111110;
+  --border: rgba(255, 152, 48, 0.22);
+  --border-strong: rgba(255, 152, 48, 0.3);
+  --text: #e0e0d8;
+  --text-dim: #9a9a90;
+  --text-faint: rgba(224, 224, 216, 0.08);
+  --accent: #ff9830;
+  --accent-dim: #d08028;
+  --accent-hot: #ffcc50;
+  --accent-faint: rgba(255, 152, 48, 0.06);
+  --ok: #50ff50;
+  --ok-dim: #30bb30;
+  --ok-faint: rgba(80, 255, 80, 0.1);
+  --info: #20f0ff;
+  --info-dim: #10a8b8;
+  --info-faint: rgba(32, 240, 255, 0.12);
+  --warn: #ffcc50;
+  --warn-faint: rgba(255, 204, 80, 0.12);
+  --danger: #ff4840;
+  --danger-faint: rgba(255, 72, 64, 0.18);
+  --console-bg: #070a07;
+  --console-text: #50ff50;
+  --console-border: rgba(80, 255, 80, 0.18);
+  --banner-ink: #000000;
+  --radius: 0px;
+  --stamp-rotate: -4deg;
+  --deco-scanlines: 1;
+  --deco-vignette: 1;
+  --deco-grid: 1;
+  --font-sys: "IBM Plex Mono", "SFMono-Regular", "Cascadia Mono", "Courier New", monospace;
+  --font-label: "Bebas Neue", "Arial Narrow", "Helvetica Neue", sans-serif;
+  --font-stamp: "Bebas Neue", "Impact", "Arial Narrow", sans-serif;
+}
+[data-theme="candy"] {
+  --bg: #150d20;
+  --bg-glow-1: rgba(195, 155, 255, 0.12);
+  --bg-glow-2: rgba(126, 240, 194, 0.08);
+  --surface: #1d1430;
+  --surface-raised: #261b3f;
+  --border: rgba(195, 155, 255, 0.26);
+  --border-strong: rgba(195, 155, 255, 0.45);
+  --text: #efe7fb;
+  --text-dim: #a99cc9;
+  --text-faint: rgba(239, 231, 251, 0.09);
+  --accent: #c39bff;
+  --accent-dim: #9a76d8;
+  --accent-hot: #e4d2ff;
+  --accent-faint: rgba(195, 155, 255, 0.08);
+  --ok: #7ef0c2;
+  --ok-dim: #4fc39a;
+  --ok-faint: rgba(126, 240, 194, 0.1);
+  --info: #74e6d8;
+  --info-dim: #45b3a5;
+  --info-faint: rgba(116, 230, 216, 0.12);
+  --warn: #ffd489;
+  --warn-faint: rgba(255, 212, 137, 0.12);
+  --danger: #ff6f91;
+  --danger-faint: rgba(255, 111, 145, 0.16);
+  --console-bg: #120b20;
+  --console-text: #8df0cc;
+  --console-border: rgba(126, 240, 194, 0.22);
+  --banner-ink: #150d20;
+  --radius: 8px;
+  --stamp-rotate: -2deg;
+  --deco-scanlines: 0.25;
+  --deco-vignette: 0.5;
+  --deco-grid: 0.5;
+}
+[data-theme="barbie"] {
+  --bg: #fff0f7;
+  --bg-glow-1: rgba(255, 95, 176, 0.12);
+  --bg-glow-2: rgba(255, 214, 234, 0.6);
+  --surface: #ffe9f4;
+  --surface-raised: #ffdcec;
+  --border: rgba(224, 33, 138, 0.3);
+  --border-strong: rgba(224, 33, 138, 0.55);
+  --text: #4a0f31;
+  --text-dim: #88436d;
+  --text-faint: rgba(74, 15, 49, 0.09);
+  --accent: #b8156f;
+  --accent-dim: #b8156f;
+  --accent-hot: #ff5fb0;
+  --accent-faint: rgba(224, 33, 138, 0.07);
+  --ok: #086a48;
+  --ok-dim: #0a6e4c;
+  --ok-faint: rgba(12, 138, 95, 0.1);
+  --info: #8224bd;
+  --info-dim: #7a1fb0;
+  --info-faint: rgba(155, 48, 217, 0.1);
+  --warn: #885000;
+  --warn-faint: rgba(178, 106, 0, 0.12);
+  --danger: #b50740;
+  --danger-faint: rgba(209, 8, 76, 0.12);
+  --console-bg: #2c0723;
+  --console-text: #ffb8dc;
+  --console-border: rgba(255, 184, 220, 0.3);
+  --banner-ink: #ffffff;
+  --radius: 14px;
+  --stamp-rotate: 3deg;
+  --deco-scanlines: 0;
+  --deco-vignette: 0;
+  --deco-grid: 0;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  font-family: var(--font-sys);
+  background:
+    radial-gradient(circle at 22% 0%, var(--bg-glow-1), transparent 18rem),
+    radial-gradient(circle at 88% 10%, var(--bg-glow-2), transparent 20rem),
+    var(--bg);
+  color: var(--text);
+}
+.crt-overlay::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  background: repeating-linear-gradient(
+    0deg,
+    transparent,
+    transparent 2px,
+    rgba(0, 0, 0, 0.06) 2px,
+    rgba(0, 0, 0, 0.06) 4px
+  );
+  pointer-events: none;
+  z-index: 9999;
+  opacity: var(--deco-scanlines);
+}
+.crt-vignette::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  background: radial-gradient(ellipse at center, transparent 58%, rgba(0, 0, 0, 0.42) 100%);
+  pointer-events: none;
+  z-index: 9998;
+  opacity: var(--deco-vignette);
+}
+@keyframes phosphor {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.985; }
+}
+[data-theme="neostyle"] .crt-flicker {
+  animation: phosphor 0.08s infinite;
+}
+.shell {
+  position: relative;
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: 0.9rem 1rem 3rem;
+}
+a { color: inherit; text-decoration: none; }
+a:hover { text-decoration: underline; }
+code { font-family: var(--font-sys); font-size: 0.95em; word-break: break-all; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 1.2rem;
+  margin-bottom: 0.8rem;
+}
+.brand {
+  margin: 0;
+  color: var(--accent);
+  font-family: var(--font-label);
+  font-size: 1.3rem;
+  font-weight: 400;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.brand strong { color: var(--text); font-weight: 500; }
+.topbar-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.26rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text-dim);
+  font-size: 0.68rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  max-width: 100%;
+}
+.pill:hover { text-decoration: none; border-color: var(--border-strong); }
+.pill b { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
+.pill-quiet { border-style: dashed; }
+.pill-live { color: var(--info); border-color: var(--info); }
+.pill-outcome::before { content: "◈"; font-weight: 700; }
+.pill-outcome.status-planned::before { content: "○"; }
+.pill-outcome.status-planned { color: var(--accent); }
+.pill-outcome.status-running::before { content: "▶"; }
+.pill-outcome.status-running { color: var(--info); }
+.pill-outcome.status-succeeded::before { content: "✓"; }
+.pill-outcome.status-succeeded { color: var(--ok); }
+.pill-outcome.status-failed::before { content: "✗"; }
+.pill-outcome.status-failed { color: var(--danger); border-color: var(--danger); }
+.pill-outcome.status-no-op::before { content: "∅"; }
+.pill-outcome.status-no-op { color: var(--warn); }
+.pill-outcome.status-rejected::before { content: "⊘"; }
+.pill-outcome.status-rejected { color: var(--warn); }
+.topbar-side {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 0.9rem;
+  color: var(--text-dim);
+  font-size: 0.68rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.topbar-side strong { color: var(--text); font-weight: 500; }
+.field-label { display: inline-flex; align-items: center; gap: 0.4rem; color: var(--text-dim); }
+.control {
+  font-family: var(--font-sys);
+  font-size: 0.76rem;
+  color: var(--text);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.28rem 0.5rem;
+  max-width: 14rem;
+}
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  margin-bottom: 0.7rem;
+}
+.chip-label {
+  color: var(--text-dim);
+  font-size: 0.6rem;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+.chip {
+  font-family: var(--font-sys);
+  font-size: 0.7rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.3rem 0.6rem;
+  cursor: pointer;
+}
+.chip b { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
+.chip:hover { border-color: var(--border-strong); color: var(--text); text-decoration: none; }
+.chip.is-on { color: var(--accent); border-color: var(--accent); background: var(--accent-faint); }
+.chip.is-on b { color: var(--accent); }
+.chip:disabled { opacity: 0.45; cursor: default; }
+.chip:disabled:hover { border-color: var(--border); color: var(--text-dim); }
+.filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: center;
+  margin-bottom: 1rem;
+}
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.55rem;
+}
+.section-head h2 {
+  margin: 0;
+  color: var(--accent);
+  font-family: var(--font-label);
+  font-size: 1.2rem;
+  font-weight: 400;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.section-head p {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 0.62rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.history-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 0.55rem;
+  color: var(--text-dim);
+  font-size: 0.68rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.page-info { font-variant-numeric: tabular-nums; }
+.page-nav { display: flex; gap: 0.4rem; }
+.gating-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 0.6rem;
+  padding: 0.4rem 0.7rem;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--warn);
+  font-size: 0.68rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.table-frame {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  overflow-x: auto;
+}
+.nerv-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.78rem;
+  table-layout: fixed;
+}
+.nerv-table th {
+  padding: 0.5rem 0.7rem;
+  text-align: left;
+  color: var(--accent);
+  background: var(--surface-raised);
+  border-bottom: 1px solid var(--border-strong);
+  font-size: 0.62rem;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  font-weight: 400;
+}
+.nerv-table td {
+  padding: 0.45rem 0.7rem;
+  color: var(--text);
+  border-bottom: 1px solid var(--text-faint);
+  vertical-align: top;
+  font-variant-numeric: tabular-nums;
+  word-break: break-word;
+}
+.nerv-table td.label {
+  color: var(--accent-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: 0.7rem;
+}
+.nerv-table td.msg { color: var(--text-dim); font-size: 0.72rem; }
+.nerv-table tr:hover td { background: var(--ok-faint); }
+.nerv-table tr.alert td { background: var(--danger-faint); color: var(--danger); }
+.nerv-table tr.alert td.label { color: var(--danger); }
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.14rem 0.45rem;
+  font-size: 0.68rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  border: 1px solid currentColor;
+  border-radius: var(--radius);
+  white-space: nowrap;
+}
+.status::before { font-weight: 700; line-height: 1; }
+.status-planned { color: var(--accent); }
+.status-planned::before { content: "○"; }
+.status-running { color: var(--info); }
+.status-running::before { content: "▶"; }
+.status-succeeded { color: var(--ok); }
+.status-succeeded::before { content: "✓"; }
+.status-failed { color: var(--danger); }
+.status-failed::before { content: "✗"; }
+.status-no-op { color: var(--warn); }
+.status-no-op::before { content: "∅"; }
+.status-rejected { color: var(--warn); }
+.status-rejected::before { content: "⊘"; }
+.status-skipped { color: var(--warn); }
+.status-skipped::before { content: "»"; }
+.status-unknown { color: var(--text-dim); }
+.status-unknown::before { content: "?"; }
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.85rem 0.95rem;
+}
+.active-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 0.8rem;
+}
+.active-card { border-color: var(--info-dim); }
+.card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+.card h3 {
+  margin: 0.55rem 0 0;
+  font-family: var(--font-label);
+  font-size: 1.1rem;
+  font-weight: 400;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
+  word-break: break-word;
+}
+.card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 1rem;
+  margin-top: 0.55rem;
+  color: var(--ok);
+  font-size: 0.7rem;
+}
+.card-note { margin: 0.5rem 0 0; color: var(--text-dim); font-size: 0.7rem; line-height: 1.6; }
+.pulse {
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 999px;
+  background: var(--info);
+  flex: none;
+  animation: pulse 1.6s infinite;
+}
+@keyframes pulse {
+  0% { box-shadow: 0 0 0 0 var(--info-faint); }
+  70% { box-shadow: 0 0 0 10px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+.empty {
+  padding: 1.6rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text-dim);
+  text-align: center;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-size: 0.72rem;
+}
+.mobile-job-list { display: none; gap: 0.8rem; }
+/* Job detail */
+.back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--accent);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: 0.28rem 0.6rem;
+  font-size: 0.7rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.back-link:hover { text-decoration: none; border-color: var(--border-strong); }
+.banner {
+  margin-bottom: 0.9rem;
+  padding: 0.5rem 1rem;
+  border-radius: var(--radius);
+  text-align: center;
+  font-family: var(--font-label);
+  font-size: 1.05rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.banner-fault { background: var(--danger); color: var(--banner-ink); }
+.banner-live { background: var(--info-dim); color: var(--banner-ink); }
+.banner-rejected {
+  background: var(--warn-faint);
+  border: 1px solid var(--warn);
+  color: var(--warn);
+  font-family: var(--font-sys);
+  font-size: 0.78rem;
+}
+.detail-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(280px, 0.8fr);
+  gap: 0.9rem;
+  margin-bottom: 0.9rem;
+}
+.command-block { border-top: 2px solid var(--accent); padding: 1rem; position: relative; overflow: hidden; }
+.command-block > * { position: relative; z-index: 2; }
+.measurement-overlay { position: relative; }
+.measurement-overlay::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(var(--text-faint) 1px, transparent 1px),
+    linear-gradient(90deg, var(--text-faint) 1px, transparent 1px);
+  background-size: 80px 80px;
+  pointer-events: none;
+  z-index: 1;
+  opacity: var(--deco-grid);
+}
+.cmd-header {
+  color: var(--accent);
+  font-size: 0.7rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  line-height: 1.8;
+}
+.cmd-header span { color: var(--text); }
+.console-copy {
+  max-width: 52rem;
+  margin: 0.6rem 0 0;
+  color: var(--text-dim);
+  font-size: 0.76rem;
+  line-height: 1.7;
+}
+.cmd-stamp {
+  position: absolute;
+  right: 1rem;
+  top: 0.9rem;
+  padding: 0.12em 0.35em;
+  border: 3px solid currentColor;
+  font-family: var(--font-stamp);
+  font-size: clamp(1.9rem, 4.5vw, 3.2rem);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  transform: rotate(var(--stamp-rotate));
+}
+.cmd-stamp.approved { color: var(--ok); }
+.cmd-stamp.pending { color: var(--accent); }
+.cmd-stamp.refused { color: var(--danger); }
+.cmd-stamp.gated { color: var(--warn); font-size: clamp(1.5rem, 3.5vw, 2.4rem); }
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.9rem;
+}
+h2 {
+  margin: 0 0 0.7rem;
+  font-family: var(--font-label);
+  font-size: 1rem;
+  font-weight: 400;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  color: var(--accent);
+}
+.metric {
+  padding: 0.45rem 0;
+  border-bottom: 1px solid var(--text-faint);
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.metric:last-child { border-bottom: none; }
+.metric span {
+  color: var(--accent-dim);
+  font-size: 0.66rem;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+}
+.metric strong {
+  color: var(--ok);
+  font-size: 0.78rem;
+  font-weight: 500;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.outcome-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.4rem; }
+.outcome-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.45rem 0.6rem;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 0.75rem;
+}
+.outcome-note { color: var(--text-dim); font-size: 0.68rem; word-break: break-word; }
+.layout {
+  display: grid;
+  grid-template-columns: minmax(280px, 0.8fr) minmax(0, 1.25fr);
+  gap: 0.9rem;
+}
+.stack { display: grid; gap: 0.9rem; align-content: start; }
+dl { display: grid; grid-template-columns: 130px 1fr; gap: 0.45rem 0.9rem; margin: 0; }
+dt { color: var(--accent-dim); text-transform: uppercase; letter-spacing: 0.06em; font-size: 0.68rem; }
+dd { margin: 0; color: var(--text); font-size: 0.75rem; }
+.scope-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.4rem; }
+.scope-list li {
+  padding: 0.5rem 0.6rem;
+  background: var(--surface-raised);
+  border: 1px solid var(--info-faint);
+  border-radius: var(--radius);
+  color: var(--text);
+  font-size: 0.72rem;
+  word-break: break-all;
+}
+.timeline { display: grid; gap: 0.8rem; }
+.step-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-top: 2px solid var(--accent);
+  border-radius: var(--radius);
+  padding: 0.9rem;
+}
+.step-head {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.6rem;
+}
+.step-head h3 {
+  margin: 0.3rem 0 0;
+  font-family: var(--font-label);
+  font-size: 1.15rem;
+  font-weight: 400;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.step-tags { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.tag {
+  display: inline-flex;
+  padding: 0.15rem 0.45rem;
+  border: 1px solid var(--info-dim);
+  color: var(--info);
+  border-radius: var(--radius);
+  font-size: 0.64rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+.step-time {
+  text-align: right;
+  color: var(--text-dim);
+  font-size: 0.66rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+.command {
+  margin-top: 0.4rem;
+  padding: 0.6rem 0.7rem;
+  background: var(--accent-faint);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow-x: auto;
+  color: var(--text);
+  font-size: 0.78rem;
+}
+.console {
+  margin: 0.7rem 0 0;
+  padding: 0.8rem;
+  background: var(--console-bg);
+  color: var(--console-text);
+  border: 1px solid var(--console-border);
+  border-radius: var(--radius);
+  overflow: auto;
+  max-height: 28rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.5;
+  font-size: 0.84rem;
+}
+.console-raw .console { white-space: pre; word-break: normal; }
+.note-line { color: var(--text-dim); font-size: 0.7rem; letter-spacing: 0.05em; }
+@media (max-width: 920px) {
+  .detail-grid,
+  .layout { grid-template-columns: 1fr; }
+  .step-time { text-align: left; }
+}
+@media (max-width: 760px) {
+  .shell { padding: 0.8rem 0.75rem 2rem; }
+  .table-frame { display: none; }
+  .mobile-job-list { display: grid; }
+  .topbar-side { width: 100%; justify-content: space-between; }
+}
+@media (max-width: 680px) {
+  dl { grid-template-columns: 1fr; }
+  .step-head { flex-direction: column; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .crt-flicker,
+  .pulse { animation: none !important; }
+}
+`
+
+// uiScript is shared by both pages. It persists dashboard preferences to the
+// browser-local zino_prefs cookie and reloads so the server re-renders from
+// the new state. Filter and theme state never appears in URLs.
+const uiScript = `
+(function () {
+  'use strict';
+  var KEY = 'zino_prefs';
+  var scrollKey = 'zino_scroll:' + location.pathname;
+  try {
+    var navigation = performance.getEntriesByType('navigation')[0];
+    var savedScroll = sessionStorage.getItem(scrollKey);
+    if (navigation && navigation.type === 'reload' && savedScroll !== null) {
+      window.scrollTo(0, Number(savedScroll));
+    }
+    window.addEventListener('pagehide', function () {
+      sessionStorage.setItem(scrollKey, String(window.scrollY));
+    });
+  } catch (e) { /* Storage may be disabled; controls still work. */ }
+
+  function readParams() {
+    var match = document.cookie.match(/(?:^|;\s*)zino_prefs=([^;]*)/);
+    var stored = match ? match[1] : '';
+    var params = {};
+    stored.split('|').forEach(function (part) {
+      var eq = part.indexOf('=');
+      if (eq <= 0) return;
+      var key = part.slice(0, eq);
+      var value = part.slice(eq + 1);
+      try { params[key] = decodeURIComponent(value); } catch (e) { /* drop malformed */ }
+    });
+    return params;
+  }
+
+  function save(patch, resetPage) {
+    var params = readParams();
+    Object.keys(patch).forEach(function (key) {
+      if (patch[key] === '') { delete params[key]; } else { params[key] = patch[key]; }
+    });
+    if (resetPage) { delete params.page; }
+    var encoded = Object.keys(params)
+      .filter(function (key) { return params[key] !== ''; })
+      .map(function (key) { return key + '=' + encodeURIComponent(params[key]); })
+      .join('|');
+    document.cookie = KEY + '=' + encoded + '; path=/; max-age=31536000; samesite=lax';
+    location.reload();
+  }
+
+  Array.prototype.forEach.call(document.querySelectorAll('[data-pref]'), function (el) {
+    el.addEventListener('change', function () {
+      var patch = {};
+      patch[el.getAttribute('data-pref')] = el.value;
+      save(patch, el.getAttribute('data-reset-page') === '1');
+    });
+  });
+
+  Array.prototype.forEach.call(document.querySelectorAll('[data-status]'), function (el) {
+    el.addEventListener('click', function () {
+      var wanted = el.getAttribute('data-status');
+      var current = readParams().status || '';
+      save({ status: current === wanted ? '' : wanted }, true);
+    });
+  });
+
+  Array.prototype.forEach.call(document.querySelectorAll('[data-pref-toggle]'), function (el) {
+    el.addEventListener('click', function () {
+      var key = el.getAttribute('data-pref-toggle');
+      var turnOn = el.getAttribute('aria-pressed') !== 'true';
+      var patch = {};
+      patch[key] = turnOn ? '1' : '0';
+      save(patch, false);
+    });
+  });
+
+  Array.prototype.forEach.call(document.querySelectorAll('[data-page]'), function (el) {
+    el.addEventListener('click', function () {
+      save({ page: el.getAttribute('data-page') }, false);
+    });
+  });
+
+  var reset = document.querySelector('[data-reset-prefs]');
+  if (reset) {
+    reset.addEventListener('click', function () {
+      save({ repo: '', ref: '', status: '', gating: '', page: '' }, true);
+    });
+  }
+})();
+`
+
 const indexTemplate = `<!doctype html>
-<html lang="en">
+<html lang="en" data-theme="{{.Prefs.Theme}}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   {{if gt (len .Active) 0}}<meta http-equiv="refresh" content="10">{{end}}
   <title>Zino CI Jobs</title>
-  <style>
-    :root {
-      --void: #000000;
-      --void-warm: #0a0a08;
-      --void-panel: #111110;
-      --nerv-orange: #ff9830;
-      --nerv-orange-dim: #d08028;
-      --nerv-orange-hot: #ffcc50;
-      --data-green: #50ff50;
-      --data-green-dim: #30bb30;
-      --data-green-faint: rgba(80, 255, 80, 0.1);
-      --wire-cyan: #20f0ff;
-      --wire-cyan-dim: #10a8b8;
-      --wire-cyan-glow: rgba(32, 240, 255, 0.15);
-      --alert-red: #ff4840;
-      --alert-red-fill: rgba(255, 72, 64, 0.18);
-      --steel: #e0e0d8;
-      --steel-dim: #9a9a90;
-      --steel-faint: rgba(224, 224, 216, 0.08);
-      --font-sys: "IBM Plex Mono", "SFMono-Regular", "Cascadia Mono", "Courier New", monospace;
-      --font-label: "Bebas Neue", "Arial Narrow", "Helvetica Neue", sans-serif;
-      --font-stamp: "Bebas Neue", "Impact", "Arial Narrow", sans-serif;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      min-height: 100vh;
-      font-family: var(--font-sys);
-      background:
-        radial-gradient(circle at 22% 0%, rgba(255, 152, 48, 0.08), transparent 18rem),
-        radial-gradient(circle at 88% 10%, rgba(32, 240, 255, 0.08), transparent 20rem),
-        var(--void);
-      color: var(--steel);
-    }
-    .crt-overlay::after {
-      content: "";
-      position: fixed;
-      inset: 0;
-      background: repeating-linear-gradient(
-        0deg,
-        transparent,
-        transparent 2px,
-        rgba(0, 0, 0, 0.06) 2px,
-        rgba(0, 0, 0, 0.06) 4px
-      );
-      pointer-events: none;
-      z-index: 9999;
-    }
-    .crt-vignette::before {
-      content: "";
-      position: fixed;
-      inset: 0;
-      background: radial-gradient(ellipse at center, transparent 58%, rgba(0, 0, 0, 0.42) 100%);
-      pointer-events: none;
-      z-index: 9998;
-    }
-    @keyframes phosphor {
-      0%, 100% { opacity: 1; }
-      50% { opacity: 0.985; }
-    }
-    .crt-flicker {
-      animation: phosphor 0.08s infinite;
-    }
-    .shell {
-      position: relative;
-      max-width: 1320px;
-      margin: 0 auto;
-      padding: 1.15rem 1rem 3rem;
-    }
-    .nav {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 1rem;
-      margin-bottom: 0.9rem;
-      color: var(--nerv-orange);
-      font-size: 0.72rem;
-      letter-spacing: 0.14em;
-      text-transform: uppercase;
-    }
-    .nav strong {
-      color: var(--steel);
-      font-weight: 500;
-    }
-    .alert-banner {
-      margin-bottom: 0.9rem;
-      padding: 0.65rem 1rem;
-      background: var(--alert-red);
-      color: var(--void);
-      font-family: var(--font-stamp);
-      font-size: clamp(1.35rem, 3vw, 2rem);
-      letter-spacing: 0.14em;
-      text-transform: uppercase;
-      text-align: center;
-      overflow: hidden;
-    }
-    .alert-banner::before { content: "<< "; }
-    .alert-banner::after { content: " >>"; }
-    .alert-banner.live {
-      background: var(--nerv-orange);
-    }
-    @keyframes alert-pulse {
-      0%, 100% { opacity: 1; }
-      50% { opacity: 0.72; }
-    }
-    .pulse-banner {
-      animation: alert-pulse 1s ease-in-out infinite;
-    }
-    .hero {
-      display: grid;
-      grid-template-columns: minmax(0, 1.4fr) minmax(320px, 0.8fr);
-      gap: 1rem;
-      margin-bottom: 1rem;
-    }
-    .measurement-overlay {
-      position: relative;
-    }
-    .measurement-overlay::before {
-      content: "";
-      position: absolute;
-      inset: 0;
-      background-image:
-        linear-gradient(var(--steel-faint) 1px, transparent 1px),
-        linear-gradient(90deg, var(--steel-faint) 1px, transparent 1px);
-      background-size: 80px 80px;
-      pointer-events: none;
-      z-index: 1;
-    }
-    .panel,
-    .command-block,
-    .id-block {
-      position: relative;
-      z-index: 0;
-      background: var(--void-warm);
-      border: 1px solid rgba(255, 152, 48, 0.22);
-      overflow: hidden;
-    }
-    .command-block {
-      border-top: 2px solid var(--nerv-orange);
-      padding: 1.25rem;
-      min-height: 100%;
-    }
-    .command-block > * {
-      position: relative;
-      z-index: 2;
-    }
-    .cmd-header {
-      color: var(--nerv-orange);
-      font-size: 0.72rem;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      line-height: 1.8;
-    }
-    .cmd-header span {
-      color: var(--steel);
-    }
-    .cmd-header strong {
-      color: var(--data-green);
-      font-weight: 500;
-    }
-    .console-title {
-      margin: 0.9rem 0 0.55rem;
-      font-family: var(--font-label);
-      font-size: clamp(2.2rem, 5vw, 4rem);
-      letter-spacing: 0.12em;
-      text-transform: uppercase;
-      color: var(--nerv-orange);
-      line-height: 0.95;
-    }
-    .console-copy {
-      max-width: 52rem;
-      margin: 0;
-      color: var(--steel-dim);
-      font-size: 0.82rem;
-      line-height: 1.7;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-    }
-    .cmd-stamp {
-      position: absolute;
-      right: 1.3rem;
-      top: 1.1rem;
-      padding: 0.15em 0.38em;
-      border: 3px solid;
-      font-family: var(--font-stamp);
-      font-size: clamp(2.6rem, 7vw, 4.8rem);
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      transform: rotate(-4deg);
-      opacity: 0.98;
-    }
-    .cmd-stamp.approved {
-      color: var(--data-green);
-      border-color: var(--data-green);
-    }
-    .cmd-stamp.pending {
-      color: var(--nerv-orange);
-      border-color: var(--nerv-orange);
-    }
-    .cmd-stamp.refused {
-      color: var(--alert-red);
-      border-color: var(--alert-red);
-    }
-    .id-block {
-      padding: 0.95rem 1rem;
-    }
-    .id-title {
-      margin-bottom: 0.5rem;
-      font-family: var(--font-label);
-      font-size: 1.35rem;
-      letter-spacing: 0.14em;
-      color: var(--nerv-orange);
-      text-transform: uppercase;
-    }
-    .id-row {
-      display: flex;
-      justify-content: space-between;
-      gap: 1rem;
-      padding: 0.18rem 0;
-      color: var(--steel-dim);
-      font-size: 0.68rem;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-    }
-    .id-row .value {
-      color: var(--data-green);
-    }
-    .id-caution {
-      margin-top: 0.55rem;
-      display: inline-block;
-      background: var(--alert-red);
-      color: var(--void);
-      padding: 0.25rem 0.55rem;
-      font-size: 0.58rem;
-      letter-spacing: 0.1em;
-      text-transform: uppercase;
-    }
-    .panel-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-      gap: 0.9rem;
-      margin-bottom: 1rem;
-    }
-    .data-panel {
-      padding: 0.8rem 0.9rem 0.9rem;
-    }
-    .data-panel .label {
-      color: var(--nerv-orange-dim);
-      font-size: 0.66rem;
-      letter-spacing: 0.11em;
-      text-transform: uppercase;
-    }
-    .data-panel strong {
-      display: block;
-      margin-top: 0.25rem;
-      color: var(--data-green);
-      font-size: 1.9rem;
-      font-weight: 500;
-      line-height: 1;
-      font-variant-numeric: tabular-nums;
-    }
-    .data-panel small {
-      display: block;
-      margin-top: 0.45rem;
-      color: var(--steel-dim);
-      font-size: 0.65rem;
-      line-height: 1.5;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-    }
-    .active-band {
-      margin-bottom: 1rem;
-    }
-    .section-head {
-      display: flex;
-      align-items: end;
-      justify-content: space-between;
-      gap: 1rem;
-      margin-bottom: 0.7rem;
-    }
-    .section-head h2 {
-      margin: 0;
-      color: var(--nerv-orange);
-      font-family: var(--font-label);
-      font-size: 1.45rem;
-      letter-spacing: 0.13em;
-      text-transform: uppercase;
-    }
-    .section-head p {
-      margin: 0;
-      color: var(--steel-dim);
-      font-size: 0.64rem;
-      letter-spacing: 0.1em;
-      text-transform: uppercase;
-    }
-    .section-label {
-      margin: 0 0 0.35rem;
-      color: var(--nerv-orange-dim);
-      font-size: 0.62rem;
-      letter-spacing: 0.16em;
-      text-transform: uppercase;
-    }
-    .active-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-      gap: 0.9rem;
-    }
-    .active-card {
-      padding: 0.95rem 1rem 1rem;
-      background: var(--void-panel);
-      border: 1px solid rgba(32, 240, 255, 0.26);
-    }
-    .pulse {
-      width: 0.6rem;
-      height: 0.6rem;
-      border-radius: 999px;
-      background: var(--wire-cyan);
-      box-shadow: 0 0 0 rgba(32, 240, 255, 0.5);
-      animation: pulse 1.6s infinite;
-    }
-    @keyframes pulse {
-      0% { box-shadow: 0 0 0 0 rgba(32, 240, 255, 0.35); }
-      70% { box-shadow: 0 0 0 12px rgba(32, 240, 255, 0); }
-      100% { box-shadow: 0 0 0 0 rgba(11,87,208,0); }
-    }
-    .job-list {
-      display: grid;
-      gap: 1rem;
-    }
-    .nerv-table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 0.79rem;
-      table-layout: fixed;
-      background: var(--void-warm);
-      border: 1px solid rgba(255, 152, 48, 0.22);
-    }
-    .nerv-table th {
-      padding: 0.55rem 0.8rem;
-      text-align: left;
-      color: var(--nerv-orange);
-      border-bottom: 1px solid rgba(255, 152, 48, 0.3);
-      font-size: 0.62rem;
-      letter-spacing: 0.11em;
-      text-transform: uppercase;
-      font-weight: 400;
-    }
-    .nerv-table td {
-      padding: 0.5rem 0.8rem;
-      color: var(--data-green);
-      border-bottom: 1px solid rgba(80, 255, 80, 0.08);
-      vertical-align: top;
-      font-variant-numeric: tabular-nums;
-      word-break: break-word;
-    }
-    .nerv-table td.label {
-      color: var(--nerv-orange-dim);
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      font-size: 0.68rem;
-    }
-    .nerv-table tr:hover td {
-      background: var(--data-green-faint);
-    }
-    .nerv-table tr.alert td {
-      color: var(--alert-red);
-      background: var(--alert-red-fill);
-    }
-    .nerv-table tr.alert td.label {
-      color: #ff8a84;
-    }
-    .status {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.35rem;
-      padding: 0.14rem 0.4rem;
-      font-size: 0.68rem;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      border: 1px solid currentColor;
-    }
-    .status::before {
-      content: "";
-      width: 0.38rem;
-      height: 0.38rem;
-      border-radius: 999px;
-      background: currentColor;
-    }
-    .status-planned { color: var(--nerv-orange); }
-    .status-running { color: var(--wire-cyan); }
-    .status-succeeded { color: var(--data-green); }
-    .status-failed { color: var(--alert-red); }
-    .status-no-op { color: var(--nerv-orange-hot); }
-    .status-rejected { color: var(--alert-red); }
-    code {
-      font-family: var(--font-sys);
-      font-size: 0.95em;
-    }
-    a {
-      color: inherit;
-      text-decoration: none;
-    }
-    .wire {
-      color: var(--wire-cyan);
-    }
-    .empty {
-      padding: 2rem 1rem;
-      border: 1px solid rgba(255, 152, 48, 0.22);
-      background: var(--void-warm);
-      color: var(--steel-dim);
-      text-align: center;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-    }
-    .mobile-job-list {
-      display: none;
-      gap: 0.8rem;
-    }
-    .mobile-job {
-      padding: 0.9rem;
-      background: var(--void-warm);
-      border: 1px solid rgba(255, 152, 48, 0.22);
-    }
-    .mobile-job h3 {
-      margin: 0.5rem 0 0;
-      color: var(--nerv-orange);
-      font-family: var(--font-label);
-      font-size: 1.2rem;
-      letter-spacing: 0.1em;
-      text-transform: uppercase;
-    }
-    .mobile-job p {
-      margin: 0.5rem 0 0;
-      color: var(--steel-dim);
-      font-size: 0.68rem;
-      line-height: 1.6;
-      text-transform: uppercase;
-    }
-    .mobile-meta {
-      display: grid;
-      gap: 0.35rem;
-      margin-top: 0.7rem;
-      color: var(--data-green);
-      font-size: 0.72rem;
-    }
-    @media (max-width: 980px) {
-      .hero {
-        grid-template-columns: 1fr;
-      }
-    }
-    @media (max-width: 760px) {
-      .shell {
-        padding: 1rem 0.85rem 2rem;
-      }
-      .nav,
-      .section-head {
-        flex-direction: column;
-        align-items: start;
-      }
-      .command-block {
-        padding-top: 5.3rem;
-      }
-      .cmd-stamp {
-        top: 0.75rem;
-        right: 0.8rem;
-      }
-      .nerv-table {
-        display: none;
-      }
-      .mobile-job-list {
-        display: grid;
-      }
-    }
-    @media (prefers-reduced-motion: reduce) {
-      .crt-flicker,
-      .pulse-banner {
-        animation: none !important;
-      }
-    }
-  </style>
+  <style>{{uiStyle}}</style>
 </head>
 <body class="crt-overlay crt-vignette crt-flicker">
   <main class="shell">
-    <div class="nav">
-      <div>zino-ci deployment console / <strong>run monitor</strong></div>
-      <div{{if .Poll.Enabled}} id="poll-nav" data-next="{{if .Poll.NextPollAt}}{{.Poll.NextPollAt.UTC.Format "2006-01-02T15:04:05Z07:00"}}{{end}}"{{end}}>github poll{{if .Poll.Enabled}} in <strong id="poll-countdown">…</strong>{{else}} <strong>off</strong>{{end}}</div>
-      <div>generated <strong>{{formatTime .GeneratedAt}}</strong></div>
-    </div>
+    <header class="topbar">
+      <h1 class="brand">zino-ci <strong>run monitor</strong></h1>
+      <div class="topbar-metrics">
+        {{if .Active}}<a class="pill pill-live" href="#active-runs"><span class="pulse" aria-hidden="true"></span><b>{{len .Active}}</b> active</a>
+        {{else}}<span class="pill pill-quiet">all quiet</span>{{end}}
+        {{if .Latest}}<a class="pill pill-outcome status-{{.Latest.Status}}" href="/jobs/{{.Latest.ID}}">last deploy {{.Latest.Status}} · {{.Latest.Repo}}/{{.Latest.Ref}} · {{relativeTime .Latest.CreatedAt}}</a>
+        {{else}}<span class="pill pill-quiet">no deployments recorded</span>{{end}}
+      </div>
+      <div class="topbar-side">
+        <div class="poll"{{if .Poll.Enabled}} id="poll-nav" data-next="{{if .Poll.NextPollAt}}{{.Poll.NextPollAt.UTC.Format "2006-01-02T15:04:05Z07:00"}}{{end}}"{{end}}>github poll{{if .Poll.Enabled}} in <strong id="poll-countdown">…</strong>{{else}} <strong>off</strong>{{end}}</div>
+        <label class="field-label">theme
+          <select class="control" data-pref="theme" aria-label="Color theme">
+            <option value="neostyle"{{if eq .Prefs.Theme "neostyle"}} selected{{end}}>Neostyle</option>
+            <option value="candy"{{if eq .Prefs.Theme "candy"}} selected{{end}}>Candy Dark</option>
+            <option value="barbie"{{if eq .Prefs.Theme "barbie"}} selected{{end}}>Barbie Pink</option>
+          </select>
+        </label>
+        <span class="note-line">generated {{formatTime .GeneratedAt}}</span>
+      </div>
+    </header>
 
-    {{if gt .Stats.Failed 0}}
-    <div class="alert-banner pulse-banner">failure detected</div>
-    {{else if gt (len .Active) 0}}
-    <div class="alert-banner live">active deployments</div>
-    {{end}}
-
-    <section class="hero">
-      <article class="command-block measurement-overlay">
-        <div class="cmd-header">
-          unit: <span>zino-ci remote deployment node</span><br>
-          mode: <span>webhook ingress / ssh dispatch / json history store</span><br>
-          nominal: <strong>{{.Stats.Succeeded}}</strong> / active: <strong>{{len .Active}}</strong> / failures: <strong>{{.Stats.Failed}}</strong>
-        </div>
-        <h1 class="console-title">Zino CI Run History</h1>
-        <p class="console-copy">Operators are expected to read target fan-out, branch gating, and execution state directly from the stream. Auto-refresh is enabled only while live jobs exist.</p>
-        {{if gt .Stats.Failed 0}}
-        <div class="cmd-stamp refused">alert</div>
-        {{else if gt (len .Active) 0}}
-        <div class="cmd-stamp pending">live</div>
-        {{else}}
-        <div class="cmd-stamp approved">nominal</div>
-        {{end}}
-      </article>
-
-      {{if .Latest}}
-      <aside class="id-block">
-        <div class="id-title">latest transmission</div>
-        <div class="id-row"><span>job</span><span class="value"><a href="/jobs/{{.Latest.ID}}"><code>{{.Latest.ID}}</code></a></span></div>
-        <div class="id-row"><span>repo</span><span class="value">{{.Latest.Repo}}</span></div>
-        <div class="id-row"><span>ref</span><span class="value">{{.Latest.Ref}}</span></div>
-        <div class="id-row"><span>status</span><span class="value">{{.Latest.Status}}</span></div>
-        <div class="id-row"><span>targets</span><span class="value">{{len .Latest.Targets}}</span></div>
-        <div class="id-row"><span>created</span><span class="value">{{relativeTime .Latest.CreatedAt}}</span></div>
-        {{if .Latest.After}}<div class="id-row"><span>commit</span><span class="value">{{shortCommit .Latest.After}}</span></div>{{end}}
-        {{if or (eq .Latest.Status "failed") (eq .Latest.Status "rejected")}}<span class="id-caution">attention required</span>{{end}}
-      </aside>
-      {{end}}
+    <section class="chip-row" role="group" aria-label="Filter runs by status">
+      <span class="chip-label">status</span>
+      <button type="button" class="chip{{if eq .Prefs.Status ""}} is-on{{end}}" data-status="" aria-pressed="{{if eq .Prefs.Status ""}}true{{else}}false{{end}}">all <b>{{.Counts.All}}</b></button>
+      <button type="button" class="chip{{if eq .Prefs.Status "planned"}} is-on{{end}}" data-status="planned" aria-pressed="{{if eq .Prefs.Status "planned"}}true{{else}}false{{end}}">planned <b>{{index .Counts.ByStatus "planned"}}</b></button>
+      <button type="button" class="chip{{if eq .Prefs.Status "running"}} is-on{{end}}" data-status="running" aria-pressed="{{if eq .Prefs.Status "running"}}true{{else}}false{{end}}">running <b>{{index .Counts.ByStatus "running"}}</b></button>
+      <button type="button" class="chip{{if eq .Prefs.Status "succeeded"}} is-on{{end}}" data-status="succeeded" aria-pressed="{{if eq .Prefs.Status "succeeded"}}true{{else}}false{{end}}">succeeded <b>{{index .Counts.ByStatus "succeeded"}}</b></button>
+      <button type="button" class="chip{{if eq .Prefs.Status "failed"}} is-on{{end}}" data-status="failed" aria-pressed="{{if eq .Prefs.Status "failed"}}true{{else}}false{{end}}">failed <b>{{index .Counts.ByStatus "failed"}}</b></button>
+      <button type="button" class="chip{{if eq .Prefs.Status "no-op"}} is-on{{end}}" data-status="no-op" aria-pressed="{{if eq .Prefs.Status "no-op"}}true{{else}}false{{end}}">no-op <b>{{index .Counts.ByStatus "no-op"}}</b></button>
+      <button type="button" class="chip{{if eq .Prefs.Status "rejected"}} is-on{{end}}" data-status="rejected" aria-pressed="{{if eq .Prefs.Status "rejected"}}true{{else}}false{{end}}">rejected <b>{{index .Counts.ByStatus "rejected"}}</b></button>
     </section>
 
-    <section class="panel-grid">
-      <article class="panel data-panel"><span class="label">total jobs</span><strong>{{.Stats.Total}}</strong><small>persistent entries in postgres</small></article>
-      <article class="panel data-panel"><span class="label">planned</span><strong>{{.Stats.Planned}}</strong><small>accepted and queued</small></article>
-      <article class="panel data-panel"><span class="label">running</span><strong>{{.Stats.Running}}</strong><small>active on remote hosts</small></article>
-      <article class="panel data-panel"><span class="label">succeeded</span><strong>{{.Stats.Succeeded}}</strong><small>completed without step failure</small></article>
-      <article class="panel data-panel"><span class="label">failed</span><strong>{{.Stats.Failed}}</strong><small>checkout or deploy interruption</small></article>
-      <article class="panel data-panel"><span class="label">no-op</span><strong>{{.Stats.NoOp}}</strong><small>webhook matched no deploy paths</small></article>
-      <article class="panel data-panel"><span class="label">rejected</span><strong>{{.Stats.Rejected}}</strong><small>auth or planner refusal</small></article>
+    <section class="filter-row" aria-label="Filter history">
+      <label class="field-label">repo
+        <select class="control" data-pref="repo" data-reset-page="1">
+          <option value=""{{if eq .Prefs.Repo ""}} selected{{end}}>all repos</option>
+          {{range .Counts.Repos}}<option value="{{.}}"{{if eq . $.Prefs.Repo}} selected{{end}}>{{.}}</option>{{end}}
+        </select>
+      </label>
+      <label class="field-label">branch
+        <input class="control" type="search" data-pref="ref" data-reset-page="1" value="{{.Prefs.Ref}}" placeholder="ref contains…" aria-label="Filter by branch or ref substring">
+      </label>
+      <button type="button" class="chip" data-reset-prefs>reset filters</button>
     </section>
 
     {{if .Active}}
-    <section class="active-band">
+    <section class="active-band" id="active-runs">
       <div class="section-head">
-        <div>
-          <p class="section-label">live activity</p>
-          <h2>active runs</h2>
-        </div>
-        <p>refresh every 10 seconds while activity is present</p>
+        <h2>active runs</h2>
+        <p>auto-refresh every 10s while runs are live</p>
       </div>
       <div class="active-grid">
         {{range .Active}}
-        <article class="active-card measurement-overlay">
-          <div style="display:flex; align-items:center; justify-content:space-between; gap:0.75rem; position:relative; z-index:2;">
-            <div style="display:flex; align-items:center; gap:0.55rem;">
-              <span class="pulse"></span>
-              <span class="status status-{{.Status}}">{{.Status}}</span>
-            </div>
-            <code>{{.ID}}</code>
+        <article class="card active-card">
+          <div class="card-top">
+            <span class="status status-{{.Status}}">{{.Status}}</span>
+            <code><a href="/jobs/{{.ID}}">{{.ID}}</a></code>
           </div>
-          <p class="section-label" style="margin-top:1rem; position:relative; z-index:2;">{{.Repo}}</p>
-          <div style="position:relative; z-index:2; color:var(--nerv-orange); font-family:var(--font-label); font-size:1.35rem; letter-spacing:0.1em; text-transform:uppercase;">
-            <a href="/jobs/{{.ID}}">{{.Ref}}</a>
-          </div>
-          <p style="position:relative; z-index:2; margin:0.65rem 0 0; color:var(--steel-dim); font-size:0.68rem; line-height:1.7; text-transform:uppercase;">{{if .Message}}{{.Message}}{{else}}Awaiting execution output.{{end}}</p>
-          <div style="position:relative; z-index:2; display:grid; gap:0.3rem; margin-top:0.75rem; color:var(--data-green); font-size:0.72rem;">
-            <div>targets: {{len .Targets}}</div>
-            <div>checkouts: {{len .Checkouts}}</div>
-            <div>created: {{relativeTime .CreatedAt}}</div>
+          <h3><a href="/jobs/{{.ID}}">{{.Repo}} / {{.Ref}}</a></h3>
+          {{if .Message}}<p class="card-note">{{.Message}}</p>{{end}}
+          <div class="card-meta">
+            <span>targets {{len .Targets}}</span>
+            <span>queued {{relativeTime .CreatedAt}}</span>
           </div>
         </article>
         {{end}}
@@ -1165,72 +1626,85 @@ const indexTemplate = `<!doctype html>
     </section>
     {{end}}
 
-    <section>
+    <section class="history-band">
       <div class="section-head">
-        <div>
-          <p class="section-label">history</p>
-          <h2>recent runs</h2>
-        </div>
-        <p>newest jobs first with target fan-out and execution summary</p>
+        <h2>run history</h2>
+        <p>newest first · {{.Counts.All}} runs in scope</p>
       </div>
-
+      <div class="history-meta">
+        <span class="page-info">showing {{.Page.From}}–{{.Page.To}} of {{.Page.Total}}</span>
+        <div class="page-nav">
+          <button type="button" class="chip" data-page="{{minus .Page.Number 1}}"{{if le .Page.Number 1}} disabled{{end}}>← newer</button>
+          <button type="button" class="chip" data-page="{{plus .Page.Number 1}}"{{if ge .Page.To .Page.Total}} disabled{{end}}>older →</button>
+        </div>
+      </div>
+      {{if and (gt .Counts.HiddenGating 0) (or (eq .Prefs.Status "") (eq .Prefs.Status "rejected"))}}
+      <div class="gating-note">
+        <span>⊘ {{.Counts.HiddenGating}} expected branch-gated pushes {{if eq .Prefs.Status "rejected"}}included{{else if .Prefs.ShowGating}}shown{{else}}hidden{{end}}</span>
+        {{if ne .Prefs.Status "rejected"}}
+        <button type="button" class="chip" data-pref-toggle="gating" aria-pressed="{{if .Prefs.ShowGating}}true{{else}}false{{end}}">{{if .Prefs.ShowGating}}hide expected gating{{else}}show expected gating{{end}}</button>
+        {{end}}
+      </div>
+      {{end}}
       {{if .Jobs}}
-      <table class="nerv-table">
-        <thead>
-          <tr>
-            <th style="width: 15%;">job</th>
-            <th style="width: 11%;">repo</th>
-            <th style="width: 9%;">ref</th>
-            <th style="width: 10%;">status</th>
-            <th style="width: 8%;">targets</th>
-            <th style="width: 8%;">steps</th>
-            <th style="width: 13%;">created</th>
-            <th>message</th>
-          </tr>
-        </thead>
-        <tbody>
-          {{range .Jobs}}
-          <tr class="{{if or (eq .Status "failed") (eq .Status "rejected")}}alert{{end}}">
-            <td class="label"><a href="/jobs/{{.ID}}"><code>{{.ID}}</code></a></td>
-            <td>{{.Repo}}</td>
-            <td><code>{{.Ref}}</code></td>
-            <td><span class="status status-{{.Status}}">{{.Status}}</span></td>
-            <td>{{len .Targets}}</td>
-            <td>{{len .Steps}}</td>
-            <td>{{relativeTime .CreatedAt}}</td>
-            <td>{{if .Message}}{{.Message}}{{else}}-{{end}}</td>
-          </tr>
-          {{end}}
-        </tbody>
-      </table>
+      <div class="table-frame">
+        <table class="nerv-table">
+          <thead>
+            <tr>
+              <th style="width: 15%;">job</th>
+              <th style="width: 11%;">repo</th>
+              <th style="width: 10%;">ref</th>
+              <th style="width: 11%;">status</th>
+              <th style="width: 8%;">targets</th>
+              <th style="width: 12%;">created</th>
+              <th>message</th>
+            </tr>
+          </thead>
+          <tbody>
+            {{range .Jobs}}
+            <tr{{if eq .Status "failed"}} class="alert"{{end}}>
+              <td class="label"><a href="/jobs/{{.ID}}"><code>{{.ID}}</code></a></td>
+              <td>{{.Repo}}</td>
+              <td><code>{{.Ref}}</code></td>
+              <td><span class="status status-{{.Status}}">{{.Status}}</span></td>
+              <td>{{len .Targets}}</td>
+              <td>{{relativeTime .CreatedAt}}</td>
+              <td class="msg">{{if .Message}}{{.Message}}{{else}}–{{end}}</td>
+            </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
 
       <div class="mobile-job-list">
         {{range .Jobs}}
-        <article class="mobile-job">
-          <div style="display:flex; align-items:center; justify-content:space-between; gap:0.75rem; flex-wrap:wrap;">
+        <article class="card mobile-job">
+          <div class="card-top">
             <span class="status status-{{.Status}}">{{.Status}}</span>
-            <code>{{.ID}}</code>
+            <code><a href="/jobs/{{.ID}}">{{.ID}}</a></code>
           </div>
           <h3><a href="/jobs/{{.ID}}">{{.Repo}} / {{.Ref}}</a></h3>
-          <div class="mobile-meta">
-            <div>targets: {{len .Targets}} / steps: {{len .Steps}}</div>
-            <div>created: {{relativeTime .CreatedAt}}</div>
-            {{if .After}}<div>commit: {{shortCommit .After}}</div>{{end}}
+          <div class="card-meta">
+            <span>targets {{len .Targets}}</span>
+            <span>{{relativeTime .CreatedAt}}</span>
+            {{if .After}}<span>commit {{shortCommit .After}}</span>{{end}}
           </div>
-          <p>{{if .Message}}{{.Message}}{{else}}No message recorded.{{end}}</p>
+          {{if .Message}}<p class="card-note">{{.Message}}</p>{{end}}
         </article>
         {{end}}
       </div>
       {{else}}
-      <div class="empty">No jobs have been recorded yet. Send a webhook to start building the run history.</div>
+      <div class="empty">{{if gt .Counts.All 0}}No runs match the current filters.{{else}}No jobs have been recorded yet. Send a webhook to start building the run history.{{end}}</div>
       {{end}}
     </section>
   </main>
+  <script>{{uiScript}}</script>
   <script>
     (function () {
       var el = document.getElementById('poll-countdown');
       if (!el) return;
-      var next = el.parentElement.dataset.next ? Date.parse(el.parentElement.dataset.next) : NaN;
+      var nav = document.getElementById('poll-nav');
+      var next = nav && nav.dataset.next ? Date.parse(nav.dataset.next) : NaN;
       var refreshing = false;
       var lastRefresh = 0;
 
@@ -1285,442 +1759,44 @@ const indexTemplate = `<!doctype html>
 </html>`
 
 const detailTemplate = `<!doctype html>
-<html lang="en">
+<html lang="en" data-theme="{{.Prefs.Theme}}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   {{if or (eq .Job.Status "planned") (eq .Job.Status "running")}}<meta http-equiv="refresh" content="5">{{end}}
   <title>Job {{.Job.ID}}</title>
-  <style>
-    :root {
-      --void: #000000;
-      --void-warm: #0a0a08;
-      --void-panel: #111110;
-      --nerv-orange: #ff9830;
-      --nerv-orange-dim: #d08028;
-      --nerv-orange-hot: #ffcc50;
-      --data-green: #50ff50;
-      --data-green-dim: #30bb30;
-      --data-green-faint: rgba(80, 255, 80, 0.1);
-      --wire-cyan: #20f0ff;
-      --wire-cyan-dim: #10a8b8;
-      --alert-red: #ff4840;
-      --alert-red-fill: rgba(255, 72, 64, 0.18);
-      --steel: #e0e0d8;
-      --steel-dim: #9a9a90;
-      --steel-faint: rgba(224, 224, 216, 0.08);
-      --font-sys: "IBM Plex Mono", "SFMono-Regular", "Cascadia Mono", "Courier New", monospace;
-      --font-label: "Bebas Neue", "Arial Narrow", "Helvetica Neue", sans-serif;
-      --font-stamp: "Bebas Neue", "Impact", "Arial Narrow", sans-serif;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      min-height: 100vh;
-      font-family: var(--font-sys);
-      background:
-        radial-gradient(circle at 18% 8%, rgba(255, 152, 48, 0.08), transparent 18rem),
-        radial-gradient(circle at 84% 12%, rgba(32, 240, 255, 0.08), transparent 20rem),
-        var(--void);
-      color: var(--steel);
-    }
-    .crt-overlay::after {
-      content: "";
-      position: fixed;
-      inset: 0;
-      background: repeating-linear-gradient(
-        0deg,
-        transparent,
-        transparent 2px,
-        rgba(0, 0, 0, 0.06) 2px,
-        rgba(0, 0, 0, 0.06) 4px
-      );
-      pointer-events: none;
-      z-index: 9999;
-    }
-    .crt-vignette::before {
-      content: "";
-      position: fixed;
-      inset: 0;
-      background: radial-gradient(ellipse at center, transparent 58%, rgba(0, 0, 0, 0.42) 100%);
-      pointer-events: none;
-      z-index: 9998;
-    }
-    @keyframes phosphor {
-      0%, 100% { opacity: 1; }
-      50% { opacity: 0.985; }
-    }
-    .crt-flicker {
-      animation: phosphor 0.08s infinite;
-    }
-    .shell {
-      position: relative;
-      max-width: 1320px;
-      margin: 0 auto;
-      padding: 1.15rem 1rem 3rem;
-    }
-    a { color: inherit; }
-    .back-link {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.5rem;
-      margin-bottom: 1rem;
-      padding: 0.35rem 0.55rem;
-      text-decoration: none;
-      color: var(--nerv-orange);
-      border: 1px solid rgba(255, 152, 48, 0.24);
-      background: var(--void-warm);
-      font-size: 0.72rem;
-      letter-spacing: 0.12em;
-      text-transform: uppercase;
-    }
-    .panel {
-      position: relative;
-      background: var(--void-warm);
-      border: 1px solid rgba(255, 152, 48, 0.22);
-      padding: 1rem;
-      overflow: hidden;
-    }
-    .hero {
-      display: grid;
-      grid-template-columns: minmax(0, 1.35fr) minmax(300px, 0.75fr);
-      gap: 1rem;
-      margin-bottom: 1rem;
-    }
-    .measurement-overlay {
-      position: relative;
-    }
-    .measurement-overlay::before {
-      content: "";
-      position: absolute;
-      inset: 0;
-      background-image:
-        linear-gradient(var(--steel-faint) 1px, transparent 1px),
-        linear-gradient(90deg, var(--steel-faint) 1px, transparent 1px);
-      background-size: 80px 80px;
-      pointer-events: none;
-      z-index: 1;
-    }
-    .command-block {
-      position: relative;
-      background: var(--void-warm);
-      border-top: 2px solid var(--nerv-orange);
-      border-left: 1px solid rgba(255, 152, 48, 0.22);
-      border-right: 1px solid rgba(255, 152, 48, 0.22);
-      border-bottom: 1px solid rgba(255, 152, 48, 0.22);
-      padding: 1.15rem;
-      overflow: hidden;
-    }
-    .command-block > * {
-      position: relative;
-      z-index: 2;
-    }
-    .cmd-header {
-      color: var(--nerv-orange);
-      font-size: 0.72rem;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      line-height: 1.8;
-    }
-    .cmd-header span {
-      color: var(--steel);
-    }
-    .console-title {
-      margin: 0.9rem 0 0.55rem;
-      font-family: var(--font-label);
-      font-size: clamp(2.2rem, 4vw, 3.8rem);
-      letter-spacing: 0.12em;
-      text-transform: uppercase;
-      color: var(--nerv-orange);
-      line-height: 0.95;
-    }
-    .console-copy {
-      margin: 0;
-      color: var(--steel-dim);
-      font-size: 0.76rem;
-      line-height: 1.7;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-    }
-    .cmd-stamp {
-      position: absolute;
-      right: 1rem;
-      top: 0.95rem;
-      padding: 0.15em 0.38em;
-      border: 3px solid;
-      font-family: var(--font-stamp);
-      font-size: clamp(2.4rem, 6vw, 4.4rem);
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      transform: rotate(-4deg);
-    }
-    .cmd-stamp.approved {
-      color: var(--data-green);
-      border-color: var(--data-green);
-    }
-    .cmd-stamp.pending {
-      color: var(--nerv-orange);
-      border-color: var(--nerv-orange);
-    }
-    .cmd-stamp.refused {
-      color: var(--alert-red);
-      border-color: var(--alert-red);
-    }
-    .alert-banner {
-      margin-bottom: 1rem;
-      padding: 0.65rem 1rem;
-      background: var(--alert-red);
-      color: var(--void);
-      font-family: var(--font-stamp);
-      font-size: clamp(1.3rem, 3vw, 1.9rem);
-      letter-spacing: 0.14em;
-      text-transform: uppercase;
-      text-align: center;
-    }
-    .alert-banner.live {
-      background: var(--nerv-orange);
-    }
-    .metric-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
-      gap: 0.85rem;
-      margin-bottom: 1rem;
-    }
-    .metric {
-      padding: 0.8rem 0.9rem 0.9rem;
-      background: var(--void-warm);
-      border: 1px solid rgba(255, 152, 48, 0.22);
-    }
-    .metric span {
-      display: block;
-      margin-bottom: 0.25rem;
-      color: var(--nerv-orange-dim);
-      font-size: 0.64rem;
-      text-transform: uppercase;
-      letter-spacing: 0.12em;
-    }
-    .metric strong {
-      display: block;
-      color: var(--data-green);
-      font-size: 1.55rem;
-      font-weight: 500;
-      line-height: 1.1;
-      font-variant-numeric: tabular-nums;
-    }
-    .layout {
-      display: grid;
-      grid-template-columns: minmax(280px, 0.8fr) minmax(0, 1.25fr);
-      gap: 1rem;
-    }
-    .stack {
-      display: grid;
-      gap: 1rem;
-      align-content: start;
-    }
-    h2 {
-      margin: 0 0 0.9rem;
-      font-family: var(--font-label);
-      font-size: 1rem;
-      text-transform: uppercase;
-      letter-spacing: 0.16em;
-      color: var(--nerv-orange);
-    }
-    dl {
-      display: grid;
-      grid-template-columns: 140px 1fr;
-      gap: 0.55rem 1rem;
-      margin: 0;
-    }
-    dt {
-      color: var(--nerv-orange-dim);
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      font-size: 0.72rem;
-    }
-    dd {
-      margin: 0;
-      color: var(--data-green);
-      font-size: 0.76rem;
-    }
-    ul {
-      list-style: none;
-      margin: 0;
-      padding: 0;
-      display: grid;
-      gap: 0.55rem;
-    }
-    li {
-      padding: 0.7rem 0.8rem;
-      background: var(--void-panel);
-      border: 1px solid rgba(32, 240, 255, 0.18);
-      color: var(--data-green);
-      font-size: 0.74rem;
-    }
-    code {
-      font-family: var(--font-sys);
-      font-size: 0.94em;
-    }
-    .status {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.35rem;
-      padding: 0.14rem 0.4rem;
-      font-size: 0.68rem;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-      border: 1px solid currentColor;
-    }
-    .status::before {
-      content: "";
-      width: 0.38rem;
-      height: 0.38rem;
-      border-radius: 999px;
-      background: currentColor;
-    }
-    .status-planned { color: var(--nerv-orange); }
-    .status-running { color: var(--wire-cyan); }
-    .status-succeeded { color: var(--data-green); }
-    .status-failed { color: var(--alert-red); }
-    .status-no-op { color: var(--nerv-orange-hot); }
-    .status-rejected { color: var(--alert-red); }
-    .timeline {
-      display: grid;
-      gap: 0.85rem;
-    }
-    .step-card {
-      position: relative;
-      background: var(--void-warm);
-      border-top: 2px solid var(--nerv-orange);
-      border-left: 1px solid rgba(255, 152, 48, 0.22);
-      border-right: 1px solid rgba(255, 152, 48, 0.22);
-      border-bottom: 1px solid rgba(255, 152, 48, 0.22);
-      padding: 1rem;
-      overflow: hidden;
-    }
-    .step-card::before {
-      content: "";
-      position: absolute;
-      inset: 0;
-      background-image:
-        linear-gradient(var(--steel-faint) 1px, transparent 1px),
-        linear-gradient(90deg, var(--steel-faint) 1px, transparent 1px);
-      background-size: 80px 80px;
-      pointer-events: none;
-      z-index: 1;
-    }
-    .step-head {
-      display: flex;
-      align-items: start;
-      justify-content: space-between;
-      gap: 1rem;
-      margin-bottom: 0.75rem;
-      position: relative;
-      z-index: 2;
-    }
-    .step-head h3 {
-      margin: 0.35rem 0 0;
-      font-family: var(--font-label);
-      font-size: 1.25rem;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      color: var(--nerv-orange);
-    }
-    .step-tags {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.45rem;
-    }
-    .tag {
-      display: inline-flex;
-      padding: 0.2rem 0.45rem;
-      border: 1px solid rgba(32, 240, 255, 0.35);
-      color: var(--wire-cyan);
-      font-size: 0.66rem;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-    }
-    .step-time {
-      text-align: right;
-      color: var(--steel-dim);
-      font-size: 0.68rem;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-    }
-    .command {
-      position: relative;
-      z-index: 2;
-      margin-top: 0.4rem;
-      padding: 0.78rem 0.88rem;
-      background: rgba(255, 152, 48, 0.06);
-      border: 1px solid rgba(255, 152, 48, 0.15);
-      overflow-x: auto;
-      color: var(--steel);
-    }
-    .console {
-      position: relative;
-      z-index: 2;
-      margin: 0.75rem 0 0;
-      padding: 0.95rem;
-      background: #070a07;
-      color: var(--data-green);
-      border: 1px solid rgba(80, 255, 80, 0.18);
-      overflow-x: auto;
-      white-space: pre-wrap;
-      line-height: 1.45;
-      font-size: 0.9rem;
-    }
-    .empty {
-      color: var(--steel-dim);
-      text-align: center;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-    }
-    @media (max-width: 920px) {
-      .hero,
-      .layout {
-        grid-template-columns: 1fr;
-      }
-      .step-time {
-        text-align: left;
-      }
-    }
-    @media (max-width: 680px) {
-      .shell {
-        padding: 1rem 0.85rem 2rem;
-      }
-      dl {
-        grid-template-columns: 1fr;
-      }
-      .step-head {
-        flex-direction: column;
-      }
-      .command-block {
-        padding-top: 4.8rem;
-      }
-      .cmd-stamp {
-        top: 0.65rem;
-        right: 0.7rem;
-      }
-    }
-    @media (prefers-reduced-motion: reduce) {
-      .crt-flicker {
-        animation: none !important;
-      }
-    }
-  </style>
+  <style>{{uiStyle}}</style>
 </head>
-<body class="crt-overlay crt-vignette crt-flicker">
+<body class="crt-overlay crt-vignette crt-flicker{{if not .Prefs.WrapOutput}} console-raw{{end}}">
   <main class="shell">
-    <a class="back-link" href="/">Back to jobs</a>
+    <header class="topbar">
+      <div class="brand"><a class="back-link" href="/">← jobs</a> <strong>execution record</strong></div>
+      <div class="topbar-metrics">
+        <span class="pill pill-outcome status-{{.Job.Status}}">{{.Job.Status}}</span>
+        {{if .TraceID}}<code class="note-line">trace {{.TraceID}}</code>{{end}}
+      </div>
+      <div class="topbar-side">
+        <label class="field-label">theme
+          <select class="control" data-pref="theme" aria-label="Color theme">
+            <option value="neostyle"{{if eq .Prefs.Theme "neostyle"}} selected{{end}}>Neostyle</option>
+            <option value="candy"{{if eq .Prefs.Theme "candy"}} selected{{end}}>Candy Dark</option>
+            <option value="barbie"{{if eq .Prefs.Theme "barbie"}} selected{{end}}>Barbie Pink</option>
+          </select>
+        </label>
+        <button type="button" class="chip" data-pref-toggle="wrap" aria-pressed="{{if .Prefs.WrapOutput}}true{{else}}false{{end}}">wrap output: {{if .Prefs.WrapOutput}}on{{else}}off{{end}}</button>
+      </div>
+    </header>
 
-    {{if or (eq .Job.Status "failed") (eq .Job.Status "rejected")}}
-    <div class="alert-banner">deployment fault</div>
+    {{if eq .Job.Status "failed"}}
+    <div class="banner banner-fault">deployment fault</div>
+    {{else if eq .Job.Status "rejected"}}
+    <div class="banner banner-rejected">webhook rejected · no deployment attempted</div>
     {{else if or (eq .Job.Status "planned") (eq .Job.Status "running")}}
-    <div class="alert-banner live">execution active</div>
+    <div class="banner banner-live">execution active</div>
     {{end}}
 
-    <section class="hero">
-      <article class="command-block measurement-overlay">
+    <section class="detail-grid">
+      <article class="card command-block measurement-overlay">
         <div class="cmd-header">
           repo: <span>{{.Job.Repo}}</span><br>
           ref: <span>{{.Job.Ref}}</span><br>
@@ -1728,10 +1804,11 @@ const detailTemplate = `<!doctype html>
           job id: <span>{{.Job.ID}}</span><br>
           {{if .TraceID}}trace id: <span>{{.TraceID}}</span>{{end}}
         </div>
-        <h1 class="console-title">execution record</h1>
         <p class="console-copy">{{if .Job.Message}}{{.Job.Message}}{{else}}No message recorded for this job.{{end}}</p>
-        {{if or (eq .Job.Status "failed") (eq .Job.Status "rejected")}}
+        {{if eq .Job.Status "failed"}}
         <div class="cmd-stamp refused">fail</div>
+        {{else if eq .Job.Status "rejected"}}
+        <div class="cmd-stamp gated">rejected</div>
         {{else if or (eq .Job.Status "planned") (eq .Job.Status "running")}}
         <div class="cmd-stamp pending">live</div>
         {{else}}
@@ -1745,39 +1822,48 @@ const detailTemplate = `<!doctype html>
         <div class="metric"><span>Started</span><strong>{{formatTime .Job.ExecutionStartedAt}}</strong></div>
         <div class="metric"><span>Finished</span><strong>{{formatTime .Job.ExecutionEndedAt}}</strong></div>
         <div class="metric"><span>Elapsed</span><strong>{{elapsed .Job.ExecutionStartedAt .Job.ExecutionEndedAt}}</strong></div>
+        <div class="metric"><span>Steps ok / failed</span><strong>{{.SucceededSteps}} / {{.FailedSteps}}</strong></div>
       </aside>
     </section>
 
-    <section class="metric-grid">
-      <div class="metric"><span>Targets</span><strong>{{len .Job.Targets}}</strong></div>
-      <div class="metric"><span>Checkouts</span><strong>{{len .Job.Checkouts}}</strong></div>
-      <div class="metric"><span>Changed Paths</span><strong>{{len .Job.ChangedPaths}}</strong></div>
-      <div class="metric"><span>Steps</span><strong>{{len .Job.Steps}}</strong></div>
-      <div class="metric"><span>Successful Steps</span><strong>{{.SucceededSteps}}</strong></div>
-      <div class="metric"><span>Failed Steps</span><strong>{{.FailedSteps}}</strong></div>
+    {{if .Job.Targets}}
+    <section class="panel outcomes-band">
+      <div class="section-head">
+        <h2>target outcomes</h2>
+        <p>deployment execution per target · not live service health</p>
+      </div>
+      {{if .OutcomesKnown}}
+      <ul class="outcome-list">
+        {{range .Outcomes}}
+        <li><span class="status status-{{.Status}}">{{.Status}}</span> <code>{{.Target}}</code>{{if .Note}} <span class="outcome-note">{{.Note}}</span>{{end}}</li>
+        {{end}}
+      </ul>
+      {{else}}
+      <p class="note-line">Per-target outcomes were not recorded for this job; the execution timeline below is authoritative.</p>
+      {{end}}
     </section>
+    {{end}}
 
     <section class="layout">
       <div class="stack">
         <article class="panel">
           <h2>scope matrix</h2>
           <dl>
-            <dt>Status</dt><dd><span class="status status-{{.Job.Status}}">{{.Job.Status}}</span></dd>
             <dt>Repo</dt><dd>{{.Job.Repo}}</dd>
             <dt>Ref</dt><dd><code>{{.Job.Ref}}</code></dd>
             <dt>Rollout Groups</dt><dd>{{if .Job.RolloutGroups}}{{join .Job.RolloutGroups ", "}}{{else}}None{{end}}</dd>
             <dt>Checkouts</dt><dd>{{if .Job.Checkouts}}{{join .Job.Checkouts ", "}}{{else}}None{{end}}</dd>
-            <dt>Targets</dt><dd>{{if .Job.Targets}}{{join .Job.Targets ", "}}{{else}}None{{end}}</dd>
+            <dt>Changed Paths</dt><dd>{{len .Job.ChangedPaths}}</dd>
           </dl>
         </article>
 
         <article class="panel">
           <h2>changed paths</h2>
-          <ul>
+          <ul class="scope-list">
             {{range .Job.ChangedPaths}}
             <li><code>{{.}}</code></li>
             {{else}}
-            <li class="empty">No changed paths recorded.</li>
+            <li>No changed paths recorded.</li>
             {{end}}
           </ul>
         </article>
@@ -1793,7 +1879,7 @@ const detailTemplate = `<!doctype html>
               <div class="step-head">
                 <div>
                   <div class="step-tags">
-                    <span class="tag">{{.Scope}}</span>
+                    {{if .Scope}}<span class="tag">{{.Scope}}</span>{{end}}
                     <span class="status status-{{.Status}}">{{.Status}}</span>
                   </div>
                   <h3>{{.Name}}</h3>
@@ -1803,17 +1889,18 @@ const detailTemplate = `<!doctype html>
                   <div>{{elapsed .StartedAt .FinishedAt}}</div>
                 </div>
               </div>
-              <div class="command"><code>{{.Command}}</code></div>
+              {{if .Command}}<div class="command"><code>{{.Command}}</code></div>{{end}}
               {{if .Output}}<pre class="console">{{.Output}}</pre>{{end}}
             </article>
             {{end}}
           </div>
           {{else}}
-          <p class="empty">No steps recorded yet. If this job is still queued or running, refresh in a few seconds.</p>
+          <p class="note-line">No steps recorded yet. If this job is still queued or running, refresh in a few seconds.</p>
           {{end}}
         </article>
       </div>
     </section>
   </main>
+  <script>{{uiScript}}</script>
 </body>
 </html>`

@@ -1,7 +1,10 @@
 package planner
 
 import (
+	"errors"
+	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"zino-ci/internal/config"
@@ -239,6 +242,92 @@ func TestPlanGiteaPushRejectsRefOutsideAllowedPatterns(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected disallowed ref to return an error")
 	}
+}
+
+// Rejection classification drives dashboard visibility: expected branch gating
+// may be hidden, everything else must stay visible. The gating message phrase
+// is load-bearing — migration 000003 backfills historic rows with it and
+// jobs.RejectionKind falls back to it for legacy rows — so it is pinned here.
+func TestRejectionSentinelsAndKinds(t *testing.T) {
+	cfg, err := config.Load(filepath.Join("..", "..", "config.yml"))
+	if err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+
+	t.Run("ref outside allowed patterns is expected gating", func(t *testing.T) {
+		_, err := PlanGiteaPush(cfg, GiteaPushPayload{
+			Ref:        "refs/heads/hotfix-search",
+			Repository: GiteaRepository{Name: "obs"},
+			Commits:    []GiteaCommit{{Modified: []string{"docker-compose.yml"}}},
+		})
+		if err == nil {
+			t.Fatal("expected rejection")
+		}
+		if !errors.Is(err, ErrRefNotAllowed) {
+			t.Fatalf("expected ErrRefNotAllowed, got %v", err)
+		}
+		if got := RejectionKindOf(err); got != RejectionExpectedGating {
+			t.Fatalf("RejectionKindOf() = %q, want %q", got, RejectionExpectedGating)
+		}
+		if !strings.Contains(err.Error(), "is not allowed for repo") {
+			t.Fatalf("gating message lost its stable phrase: %q", err.Error())
+		}
+	})
+
+	t.Run("unconfigured repo stays unexpected", func(t *testing.T) {
+		_, err := PlanGiteaPush(cfg, GiteaPushPayload{
+			Ref:        "refs/heads/main",
+			Repository: GiteaRepository{Name: "not-a-configured-repo"},
+			Commits:    []GiteaCommit{{Modified: []string{"docker-compose.yml"}}},
+		})
+		if err == nil {
+			t.Fatal("expected rejection")
+		}
+		if !errors.Is(err, ErrRepoNotConfigured) {
+			t.Fatalf("expected ErrRepoNotConfigured, got %v", err)
+		}
+		if errors.Is(err, ErrRefNotNormalizable) {
+			t.Fatal("repo rejection must not match the invalid-ref sentinel")
+		}
+		if got := RejectionKindOf(err); got != RejectionUnexpected {
+			t.Fatalf("RejectionKindOf() = %q, want %q", got, RejectionUnexpected)
+		}
+	})
+
+	t.Run("unnormalizable ref stays unexpected", func(t *testing.T) {
+		_, err := PlanGiteaPush(cfg, GiteaPushPayload{
+			Ref:        "   ",
+			Repository: GiteaRepository{Name: "obs"},
+		})
+		if err == nil {
+			t.Fatal("expected rejection")
+		}
+		if !errors.Is(err, ErrRefNotNormalizable) {
+			t.Fatalf("expected ErrRefNotNormalizable, got %v", err)
+		}
+		if errors.Is(err, ErrRepoNotConfigured) {
+			t.Fatal("invalid-ref rejection must not match the repo sentinel")
+		}
+		if got := RejectionKindOf(err); got != RejectionUnexpected {
+			t.Fatalf("RejectionKindOf() = %q, want %q", got, RejectionUnexpected)
+		}
+	})
+
+	t.Run("unknown errors classify as unexpected", func(t *testing.T) {
+		if got := RejectionKindOf(errors.New("boom")); got != RejectionUnexpected {
+			t.Fatalf("RejectionKindOf() = %q, want %q", got, RejectionUnexpected)
+		}
+	})
+
+	t.Run("wrapped sentinel still classifies", func(t *testing.T) {
+		wrapped := fmt.Errorf("plan: %w", ErrRefNotAllowed)
+		if got := RejectionKindOf(wrapped); got != RejectionExpectedGating {
+			t.Fatalf("RejectionKindOf() = %q, want %q", got, RejectionExpectedGating)
+		}
+		if !errors.Is(wrapped, ErrRefNotAllowed) {
+			t.Fatal("errors.Is lost the wrapped sentinel")
+		}
+	})
 }
 
 func TestPlanGiteaPushRoutesOnCompleteHookByRef(t *testing.T) {

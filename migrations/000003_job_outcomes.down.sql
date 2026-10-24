@@ -1,0 +1,3 @@
+DROP INDEX IF EXISTS jobs_repo_idx;
+ALTER TABLE jobs DROP COLUMN IF EXISTS target_results;
+ALTER TABLE jobs DROP COLUMN IF EXISTS reject_kind;

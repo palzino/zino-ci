@@ -251,6 +251,8 @@ func (e *Engine) execute(ctx context.Context, jobID string, plan planner.Plan, c
 					Checkout: checkoutName,
 					Reason:   fmt.Sprintf("skipped: checkout sync failed: %v", checkoutErr),
 				})
+				e.recordTargetResult(ctx, jobID, targetName, jobs.TargetSkipped,
+					fmt.Sprintf("checkout sync failed: %v", checkoutErr))
 				logger.Log.WarnContext(ctx, "deployment_target_skipped",
 					"module", "deploy",
 					"job_id", jobID,
@@ -268,6 +270,7 @@ func (e *Engine) execute(ctx context.Context, jobID string, plan planner.Plan, c
 					Target: targetName,
 					Reason: err.Error(),
 				})
+				e.recordTargetResult(ctx, jobID, targetName, jobs.TargetFailed, err.Error())
 				logger.Log.ErrorContext(ctx, "deployment_target_failed",
 					"module", "deploy",
 					"job_id", jobID,
@@ -278,6 +281,7 @@ func (e *Engine) execute(ctx context.Context, jobID string, plan planner.Plan, c
 				unlockTarget()
 				continue
 			}
+			e.recordTargetResult(ctx, jobID, targetName, jobs.TargetSucceeded, "")
 			unlockTarget()
 		}
 
@@ -321,6 +325,37 @@ func formatTargetFailures(failures []targetFailure) error {
 		parts = append(parts, failure.Reason)
 	}
 	return fmt.Errorf("%d target(s) failed: %s", len(failures), strings.Join(parts, "; "))
+}
+
+// recordTargetResult persists the per-target deployment outcome, upserting by
+// target name so a retried step cannot duplicate entries. It is best-effort:
+// a failed store write is logged but never changes the deployment result, and
+// targets without a recorded result stay unknown for presentation.
+func (e *Engine) recordTargetResult(ctx context.Context, jobID, targetName string, status jobs.TargetStatus, note string) {
+	_, err := e.store.Update(ctx, jobID, func(job *jobs.Job) error {
+		for i, existing := range job.TargetResults {
+			if existing.Target == targetName {
+				job.TargetResults[i].Status = status
+				job.TargetResults[i].Note = note
+				return nil
+			}
+		}
+		job.TargetResults = append(job.TargetResults, jobs.TargetResult{
+			Target: targetName,
+			Status: status,
+			Note:   note,
+		})
+		return nil
+	})
+	if err != nil {
+		logger.Log.WarnContext(ctx, "deployment_target_result_store_failed",
+			"module", "deploy",
+			"job_id", jobID,
+			"target", targetName,
+			"status", string(status),
+			"error", err,
+		)
+	}
 }
 
 func (e *Engine) syncCheckout(ctx context.Context, jobID, repo, checkoutName string, host config.Host, cwd, ref, revision string) error {

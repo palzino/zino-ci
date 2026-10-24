@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -102,10 +103,10 @@ func (s *PostgresStore) Create(ctx context.Context, job Job) (Job, error) {
 func (s *PostgresStore) List(ctx context.Context) ([]Job, error) {
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id, trigger, repo, ref, before_sha, after_sha, status, message, traceparent,
-       changed_paths, targets, checkouts, rollout_groups, steps,
-       execution_started_at, execution_ended_at, created_at, updated_at
+       changed_paths, targets, checkouts, rollout_groups, steps, target_results,
+       reject_kind, execution_started_at, execution_ended_at, created_at, updated_at
 FROM jobs
-ORDER BY created_at DESC`)
+ORDER BY created_at DESC, id DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("list jobs: %w", err)
 	}
@@ -128,11 +129,146 @@ ORDER BY created_at DESC`)
 	return out, nil
 }
 
+// summarySelect selects every job column except the potentially large steps
+// and changed_paths payloads so dashboard pages never load full logs.
+const summarySelect = `
+SELECT id, trigger, repo, ref, before_sha, after_sha, status, message, traceparent,
+       '[]'::jsonb AS changed_paths, targets, checkouts, rollout_groups, '[]'::jsonb AS steps,
+       target_results, reject_kind, execution_started_at, execution_ended_at, created_at, updated_at
+FROM jobs`
+
+// summaryFilterClauses builds the WHERE fragment for a SummaryQuery and its
+// positional arguments, starting numbering at 1. The gating clause is purely
+// mechanical: callers decide whether expected branch-gating rejections are
+// visible.
+func summaryFilterClauses(query SummaryQuery) (string, []any) {
+	var clauses []string
+	var args []any
+
+	if query.Repo != "" {
+		args = append(args, query.Repo)
+		clauses = append(clauses, fmt.Sprintf("repo = $%d", len(args)))
+	}
+	if query.Ref != "" {
+		// Escape LIKE metacharacters so the filter matches the literal text.
+		pattern := strings.ReplaceAll(query.Ref, `\`, `\\`)
+		pattern = strings.ReplaceAll(pattern, `%`, `\%`)
+		pattern = strings.ReplaceAll(pattern, `_`, `\_`)
+		args = append(args, "%"+pattern+"%")
+		clauses = append(clauses, fmt.Sprintf("ref ILIKE $%d ESCAPE '\\'", len(args)))
+	}
+	if len(query.Statuses) > 0 {
+		placeholders := make([]string, 0, len(query.Statuses))
+		for _, status := range query.Statuses {
+			args = append(args, string(status))
+			placeholders = append(placeholders, fmt.Sprintf("$%d", len(args)))
+		}
+		clauses = append(clauses, "status IN ("+strings.Join(placeholders, ", ")+")")
+	}
+	if !query.IncludeGating {
+		clauses = append(clauses, "(status <> '"+string(StatusRejected)+"' OR reject_kind <> '"+RejectKindBranchGating+"')")
+	}
+
+	if len(clauses) == 0 {
+		return "", args
+	}
+	return " WHERE " + strings.Join(clauses, " AND "), args
+}
+
+func (s *PostgresStore) ListSummaries(ctx context.Context, query SummaryQuery) ([]Job, error) {
+	where, args := summaryFilterClauses(query)
+
+	limit := query.Limit
+	if limit <= 0 {
+		limit = 25
+	}
+	offset := max(query.Offset, 0)
+	args = append(args, limit, offset)
+
+	rows, err := s.db.QueryContext(ctx, summarySelect+where+fmt.Sprintf(`
+ORDER BY created_at DESC, id DESC
+LIMIT $%d OFFSET $%d`, len(args)-1, len(args)), args...)
+	if err != nil {
+		return nil, fmt.Errorf("list job summaries: %w", err)
+	}
+	defer rows.Close()
+
+	out := []Job{}
+	for rows.Next() {
+		job, err := scanJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, job)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate job summaries: %w", err)
+	}
+	return out, nil
+}
+
+func (s *PostgresStore) SummaryCounts(ctx context.Context, query SummaryQuery) (SummaryCounts, error) {
+	counts := SummaryCounts{ByStatus: map[string]int{}}
+
+	// The counting scope includes expected gating so HiddenGating can report
+	// it and the totals stay honest; visibility only filters the page rows.
+	scope, scopeArgs := summaryFilterClauses(SummaryQuery{Repo: query.Repo, Ref: query.Ref, IncludeGating: true})
+	rows, err := s.db.QueryContext(ctx, `
+SELECT status, reject_kind, COUNT(*)
+FROM jobs`+scope+`
+GROUP BY status, reject_kind`, scopeArgs...)
+	if err != nil {
+		return counts, fmt.Errorf("count jobs by status: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var status, kind string
+		var count int
+		if err := rows.Scan(&status, &kind, &count); err != nil {
+			return counts, fmt.Errorf("scan job status counts: %w", err)
+		}
+		counts.ByStatus[status] += count
+		counts.All += count
+		if status == string(StatusRejected) && kind == RejectKindBranchGating {
+			counts.HiddenGating += count
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return counts, fmt.Errorf("iterate job status counts: %w", err)
+	}
+
+	repoRows, err := s.db.QueryContext(ctx, `SELECT DISTINCT repo FROM jobs`+scope+` ORDER BY repo`, scopeArgs...)
+	if err != nil {
+		return counts, fmt.Errorf("list job repos: %w", err)
+	}
+	defer repoRows.Close()
+	for repoRows.Next() {
+		var repo string
+		if err := repoRows.Scan(&repo); err != nil {
+			return counts, fmt.Errorf("scan job repo: %w", err)
+		}
+		counts.Repos = append(counts.Repos, repo)
+	}
+	if err := repoRows.Err(); err != nil {
+		return counts, fmt.Errorf("iterate job repos: %w", err)
+	}
+
+	fullWhere, fullArgs := summaryFilterClauses(query)
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM jobs`+fullWhere,
+		fullArgs...,
+	).Scan(&counts.Matching); err != nil {
+		return counts, fmt.Errorf("count matching jobs: %w", err)
+	}
+
+	return counts, nil
+}
+
 func (s *PostgresStore) Get(ctx context.Context, id string) (Job, bool, error) {
 	row := s.db.QueryRowContext(ctx, `
 SELECT id, trigger, repo, ref, before_sha, after_sha, status, message, traceparent,
-       changed_paths, targets, checkouts, rollout_groups, steps,
-       execution_started_at, execution_ended_at, created_at, updated_at
+       changed_paths, targets, checkouts, rollout_groups, steps, target_results,
+       reject_kind, execution_started_at, execution_ended_at, created_at, updated_at
 FROM jobs
 WHERE id = $1`, id)
 
@@ -155,8 +291,8 @@ func (s *PostgresStore) Update(ctx context.Context, id string, mutate func(*Job)
 
 	row := tx.QueryRowContext(ctx, `
 SELECT id, trigger, repo, ref, before_sha, after_sha, status, message, traceparent,
-       changed_paths, targets, checkouts, rollout_groups, steps,
-       execution_started_at, execution_ended_at, created_at, updated_at
+       changed_paths, targets, checkouts, rollout_groups, steps, target_results,
+       reject_kind, execution_started_at, execution_ended_at, created_at, updated_at
 FROM jobs
 WHERE id = $1
 FOR UPDATE`, id)
@@ -191,8 +327,9 @@ type queryRower interface {
 func scanJob(row queryRower) (Job, error) {
 	var (
 		job                                              Job
-		before, after, message, traceparent              sql.NullString
+		before, after, message, traceparent, rejectKind  sql.NullString
 		changedPaths, targets, checkouts, rollout, steps []byte
+		targetResults                                    []byte
 		execStarted, execEnded                           sql.NullTime
 	)
 
@@ -211,6 +348,8 @@ func scanJob(row queryRower) (Job, error) {
 		&checkouts,
 		&rollout,
 		&steps,
+		&targetResults,
+		&rejectKind,
 		&execStarted,
 		&execEnded,
 		&job.CreatedAt,
@@ -224,6 +363,7 @@ func scanJob(row queryRower) (Job, error) {
 	job.After = after.String
 	job.Message = message.String
 	job.Traceparent = traceparent.String
+	job.RejectKind = rejectKind.String
 	if execStarted.Valid {
 		job.ExecutionStartedAt = execStarted.Time.UTC()
 	}
@@ -248,6 +388,9 @@ func scanJob(row queryRower) (Job, error) {
 	if err := json.Unmarshal(steps, &job.Steps); err != nil {
 		return Job{}, fmt.Errorf("decode steps: %w", err)
 	}
+	if err := json.Unmarshal(targetResults, &job.TargetResults); err != nil {
+		return Job{}, fmt.Errorf("decode target_results: %w", err)
+	}
 	normalizeJobSlices(&job)
 	return job, nil
 }
@@ -257,7 +400,7 @@ type execContext interface {
 }
 
 func (s *PostgresStore) insertJob(ctx context.Context, exec execContext, job Job) error {
-	changedPaths, targets, checkouts, rollout, steps, err := marshalJobJSON(job)
+	changedPaths, targets, checkouts, rollout, steps, targetResults, err := marshalJobJSON(job)
 	if err != nil {
 		return err
 	}
@@ -265,12 +408,12 @@ func (s *PostgresStore) insertJob(ctx context.Context, exec execContext, job Job
 	_, err = exec.ExecContext(ctx, `
 INSERT INTO jobs (
   id, trigger, repo, ref, before_sha, after_sha, status, message, traceparent,
-  changed_paths, targets, checkouts, rollout_groups, steps,
-  execution_started_at, execution_ended_at, created_at, updated_at
+  changed_paths, targets, checkouts, rollout_groups, steps, target_results,
+  reject_kind, execution_started_at, execution_ended_at, created_at, updated_at
 ) VALUES (
   $1, $2, $3, $4, $5, $6, $7, $8, $9,
-  $10::jsonb, $11::jsonb, $12::jsonb, $13::jsonb, $14::jsonb,
-  $15, $16, $17, $18
+  $10::jsonb, $11::jsonb, $12::jsonb, $13::jsonb, $14::jsonb, $15::jsonb,
+  $16, $17, $18, $19, $20
 )`,
 		job.ID,
 		job.Trigger,
@@ -286,6 +429,8 @@ INSERT INTO jobs (
 		checkouts,
 		rollout,
 		steps,
+		targetResults,
+		job.RejectKind,
 		nullTime(job.ExecutionStartedAt),
 		nullTime(job.ExecutionEndedAt),
 		job.CreatedAt,
@@ -298,7 +443,7 @@ INSERT INTO jobs (
 }
 
 func (s *PostgresStore) updateJob(ctx context.Context, exec execContext, job Job) error {
-	changedPaths, targets, checkouts, rollout, steps, err := marshalJobJSON(job)
+	changedPaths, targets, checkouts, rollout, steps, targetResults, err := marshalJobJSON(job)
 	if err != nil {
 		return err
 	}
@@ -318,9 +463,11 @@ UPDATE jobs SET
   checkouts = $12::jsonb,
   rollout_groups = $13::jsonb,
   steps = $14::jsonb,
-  execution_started_at = $15,
-  execution_ended_at = $16,
-  updated_at = $17
+  target_results = $15::jsonb,
+  reject_kind = $16,
+  execution_started_at = $17,
+  execution_ended_at = $18,
+  updated_at = $19
 WHERE id = $1`,
 		job.ID,
 		job.Trigger,
@@ -336,6 +483,8 @@ WHERE id = $1`,
 		checkouts,
 		rollout,
 		steps,
+		targetResults,
+		job.RejectKind,
 		nullTime(job.ExecutionStartedAt),
 		nullTime(job.ExecutionEndedAt),
 		job.UpdatedAt,
@@ -346,26 +495,34 @@ WHERE id = $1`,
 	return nil
 }
 
-func marshalJobJSON(job Job) (changedPaths, targets, checkouts, rollout, steps []byte, err error) {
+func marshalJobJSON(job Job) (changedPaths, targets, checkouts, rollout, steps, targetResults []byte, err error) {
 	if changedPaths, err = json.Marshal(job.ChangedPaths); err != nil {
-		return nil, nil, nil, nil, nil, fmt.Errorf("encode changed_paths: %w", err)
+		return nil, nil, nil, nil, nil, nil, fmt.Errorf("encode changed_paths: %w", err)
 	}
 	if targets, err = json.Marshal(job.Targets); err != nil {
-		return nil, nil, nil, nil, nil, fmt.Errorf("encode targets: %w", err)
+		return nil, nil, nil, nil, nil, nil, fmt.Errorf("encode targets: %w", err)
 	}
 	if checkouts, err = json.Marshal(job.Checkouts); err != nil {
-		return nil, nil, nil, nil, nil, fmt.Errorf("encode checkouts: %w", err)
+		return nil, nil, nil, nil, nil, nil, fmt.Errorf("encode checkouts: %w", err)
 	}
 	if rollout, err = json.Marshal(job.RolloutGroups); err != nil {
-		return nil, nil, nil, nil, nil, fmt.Errorf("encode rollout_groups: %w", err)
+		return nil, nil, nil, nil, nil, nil, fmt.Errorf("encode rollout_groups: %w", err)
 	}
 	if steps, err = json.Marshal(job.Steps); err != nil {
-		return nil, nil, nil, nil, nil, fmt.Errorf("encode steps: %w", err)
+		return nil, nil, nil, nil, nil, nil, fmt.Errorf("encode steps: %w", err)
 	}
-	return changedPaths, targets, checkouts, rollout, steps, nil
+	if targetResults, err = json.Marshal(job.TargetResults); err != nil {
+		return nil, nil, nil, nil, nil, nil, fmt.Errorf("encode target_results: %w", err)
+	}
+	return changedPaths, targets, checkouts, rollout, steps, targetResults, nil
 }
 
 func normalizeJobSlices(job *Job) {
+	// Imports run after migrations, so legacy JSON jobs also need their
+	// classification persisted for SQL filters and in-memory filters to agree.
+	if job.Status == StatusRejected && job.RejectKind == RejectKindUnknown {
+		job.RejectKind = job.RejectionKind()
+	}
 	if job.ChangedPaths == nil {
 		job.ChangedPaths = []string{}
 	}
@@ -380,6 +537,9 @@ func normalizeJobSlices(job *Job) {
 	}
 	if job.Steps == nil {
 		job.Steps = []Step{}
+	}
+	if job.TargetResults == nil {
+		job.TargetResults = []TargetResult{}
 	}
 }
 

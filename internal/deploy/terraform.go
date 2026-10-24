@@ -99,8 +99,13 @@ func terraformScript(doApply bool) string {
 	mode := "plan only; apply disabled"
 	apply := ""
 	if doApply {
-		mode = "saved plan applied"
-		apply = "run apply terraform apply -input=false -no-color -lock-timeout=5m /work/tfplan\n"
+		mode = "plan+apply finished"
+		apply = `if test "$plan_rc" = 2; then
+  run apply terraform apply -input=false -no-color -lock-timeout=5m /work/tfplan
+else
+  echo 'terraform apply skipped; plan reported no changes'
+fi
+`
 	}
 	return `set -eu
 umask 077
@@ -135,7 +140,24 @@ test -f .terraform.lock.hcl || { echo 'terraform dependency lock file missing'; 
 run fmt terraform fmt -check -recursive
 run init terraform init -input=false -no-color -reconfigure -lockfile=readonly
 run validate terraform validate -no-color
-run plan terraform plan -input=false -no-color -lock-timeout=5m -out=/work/tfplan
+# -detailed-exitcode: 0 = plan succeeded with no changes, 2 = plan succeeded
+# with changes (apply proceeds), any other exit is an error that must fail the
+# step, fail the job, and prevent apply. Terraform's own output stays
+# suppressed in every case.
+plan_rc=0
+terraform plan -input=false -no-color -lock-timeout=5m -detailed-exitcode -out=/work/tfplan >/work/terraform.log 2>&1 &
+run_pid=$!
+if wait "$run_pid"; then
+  plan_rc=0
+else
+  plan_rc=$?
+fi
+run_pid=
+case "$plan_rc" in
+  0) echo 'terraform plan succeeded; no changes' ;;
+  2) echo 'terraform plan succeeded; changes detected' ;;
+  *) echo "terraform plan failed (exit $plan_rc); sensitive output suppressed"; exit 1 ;;
+esac
 terraform show -json /work/tfplan >/work/plan.json 2>/work/terraform.log || { echo 'terraform plan summary failed'; exit 1; }
 # Only aggregate counts leave the container; no values or resource identities.
 run summary node -e 'const p=JSON.parse(require("fs").readFileSync("/work/plan.json")); const r=p.resource_changes || []; const n=a=>r.filter(x=>x.change.actions.includes(a)).length; console.log(JSON.stringify({create:n("create"),update:n("update"),delete:n("delete"),import:r.filter(x=>x.change.importing).length}))'

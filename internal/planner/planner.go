@@ -1,6 +1,7 @@
 package planner
 
 import (
+	"errors"
 	"fmt"
 	"path"
 	"sort"
@@ -8,6 +9,57 @@ import (
 
 	"zino-ci/internal/config"
 )
+
+// RejectionKind classifies why a webhook push was refused so the dashboard can
+// hide expected branch gating without hiding genuine misconfiguration.
+type RejectionKind string
+
+const (
+	// RejectionExpectedGating marks refusals that are normal operation: pushes
+	// to branches the repo configuration does not deploy.
+	RejectionExpectedGating RejectionKind = "branch-gating"
+	// RejectionUnexpected marks every other refusal: unconfigured repos,
+	// unnormalizable refs, or anything unrecognized. These must stay visible.
+	RejectionUnexpected RejectionKind = "other"
+)
+
+// ErrRefNotAllowed is the sentinel for expected branch gating. Match it with
+// errors.Is; never branch on error text.
+var ErrRefNotAllowed = rejectionError{kind: RejectionExpectedGating}
+
+// ErrRepoNotConfigured is the sentinel for pushes to repos without config.
+var ErrRepoNotConfigured = rejectionError{kind: RejectionUnexpected, code: "repo-not-configured"}
+
+// ErrRefNotNormalizable is the sentinel for refs that cannot be normalized.
+var ErrRefNotNormalizable = rejectionError{kind: RejectionUnexpected, code: "ref-not-normalizable"}
+
+// rejectionError pairs a stable human-readable message with a kind that
+// errors.Is can match. The ref-gating message text is load-bearing: migration
+// 000003 backfills historic rejected jobs by matching the phrase "is not
+// allowed for repo", and jobs.RejectionKind falls back to the same phrase for
+// legacy rows. Do not reword it without updating both.
+type rejectionError struct {
+	kind RejectionKind
+	code string
+	msg  string
+}
+
+func (e rejectionError) Error() string { return e.msg }
+
+func (e rejectionError) Is(target error) bool {
+	other, ok := target.(rejectionError)
+	return ok && other.kind == e.kind && other.code == e.code
+}
+
+// RejectionKindOf maps a planner error to its rejection kind. Unrecognized
+// errors classify conservatively as unexpected so they are never hidden.
+func RejectionKindOf(err error) RejectionKind {
+	var re rejectionError
+	if errors.As(err, &re) {
+		return re.kind
+	}
+	return RejectionUnexpected
+}
 
 type GiteaPushPayload struct {
 	Ref        string           `json:"ref"`
@@ -51,16 +103,16 @@ type Plan struct {
 func PlanGiteaPush(cfg *config.Config, payload GiteaPushPayload) (Plan, error) {
 	repoKey, repoCfg, ok := findRepo(cfg, payload.Repository.Name)
 	if !ok {
-		return Plan{}, fmt.Errorf("repo %q is not configured", payload.Repository.Name)
+		return Plan{}, rejectionError{kind: RejectionUnexpected, code: ErrRepoNotConfigured.code, msg: fmt.Sprintf("repo %q is not configured", payload.Repository.Name)}
 	}
 
 	ref := NormalizeRef(payload.Ref)
 	if ref == "" {
-		return Plan{}, fmt.Errorf("unable to normalize ref %q", payload.Ref)
+		return Plan{}, rejectionError{kind: RejectionUnexpected, code: ErrRefNotNormalizable.code, msg: fmt.Sprintf("unable to normalize ref %q", payload.Ref)}
 	}
 
 	if !matchesRef(repoCfg.AllowedRefs, ref) {
-		return Plan{}, fmt.Errorf("ref %q is not allowed for repo %q", ref, repoCfg.Name)
+		return Plan{}, rejectionError{kind: RejectionExpectedGating, msg: fmt.Sprintf("ref %q is not allowed for repo %q", ref, repoCfg.Name)}
 	}
 
 	changedPaths := ChangedPaths(payload)

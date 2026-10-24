@@ -26,7 +26,7 @@ func TestTerraformCommand(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, required := range []string{"git rev-parse HEAD", testRevision, "600:0", "test ! -L", "realpath", "--read-only", "--tmpfs /work", "dst=/src,readonly", "-lockfile=readonly", "-lock-timeout=5m", "-out=/work/tfplan", "sensitive output suppressed", "state-check"} {
+		for _, required := range []string{"git rev-parse HEAD", testRevision, "600:0", "test ! -L", "realpath", "--read-only", "--tmpfs /work", "dst=/src,readonly", "-lockfile=readonly", "-lock-timeout=5m", "-detailed-exitcode", "-out=/work/tfplan", "sensitive output suppressed", "state-check"} {
 			if !strings.Contains(cmd, required) {
 				t.Errorf("missing %q", required)
 			}
@@ -34,7 +34,8 @@ func TestTerraformCommand(t *testing.T) {
 		if got := strings.Contains(cmd, "run apply terraform apply"); got != apply {
 			t.Fatalf("apply present = %v, want %v", got, apply)
 		}
-		if apply && strings.Index(cmd, "run apply") < strings.Index(cmd, "run plan") {
+		// Apply must only ever run after the plan's detailed-exitcode gate.
+		if apply && strings.Index(cmd, "run apply") < strings.Index(cmd, "-detailed-exitcode") {
 			t.Fatal("apply before plan")
 		}
 	}
@@ -98,9 +99,28 @@ func TestTerraformCheckoutUsesJobRevision(t *testing.T) {
 
 // Exercise the shell control flow: every failed phase must stop before apply,
 // and even deliberately secret-bearing tool errors must stay out of job output.
+// The plan phase uses -detailed-exitcode: 2 means changes (apply proceeds),
+// 0 means no changes (apply skipped), and anything else fails the script
+// before show/summary/apply can run.
 func TestTerraformScriptFailsClosedWithoutLeakingOutput(t *testing.T) {
-	for _, phase := range []string{"fmt", "init", "validate", "plan", "show", "apply", ""} {
-		t.Run(phase, func(t *testing.T) {
+	allPhases := []string{"fmt", "init", "validate", "plan", "show", "apply"}
+	cases := []struct {
+		name      string
+		failPhase string // FAIL_PHASE for the fake terraform tool
+		planRC    string // PLAN_RC for the fake terraform tool
+		want      []string
+	}{
+		{"plan reports changes and apply runs", "", "2", allPhases},
+		{"plan reports no changes so apply is skipped", "", "0", []string{"fmt", "init", "validate", "plan", "show"}},
+		{"fmt failure stops before init", "fmt", "2", []string{"fmt"}},
+		{"init failure stops before validate", "init", "2", []string{"fmt", "init"}},
+		{"validate failure stops before plan", "validate", "2", []string{"fmt", "init", "validate"}},
+		{"failed plan never reaches show or apply", "plan", "1", []string{"fmt", "init", "validate", "plan"}},
+		{"show failure stops before apply", "show", "2", []string{"fmt", "init", "validate", "plan", "show"}},
+		{"apply failure fails the script", "apply", "2", allPhases},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			work := filepath.Join(dir, "work")
 			src := filepath.Join(dir, "src")
@@ -118,6 +138,7 @@ func TestTerraformScriptFailsClosedWithoutLeakingOutput(t *testing.T) {
 printf '%s\n' "$1" >> "$EVENTS"
 echo 'SENSITIVE-TEST-CREDENTIAL'
 if [ "$1" = "$FAIL_PHASE" ]; then exit 1; fi
+if [ "$1" = "plan" ]; then exit "$PLAN_RC"; fi
 `,
 				"curl": "#!/bin/sh\nexit 0\n",
 				"node": "#!/bin/sh\necho '{\"create\":0,\"update\":0,\"delete\":0,\"import\":0}'\n",
@@ -129,7 +150,7 @@ if [ "$1" = "$FAIL_PHASE" ]; then exit 1; fi
 			}
 			script := strings.ReplaceAll(strings.ReplaceAll(terraformScript(true), "/work", work), "/src", src)
 			command := exec.CommandContext(t.Context(), "sh", "-c", script)
-			command.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "EVENTS="+filepath.Join(dir, "events"), "FAIL_PHASE="+phase, "TF_HTTP_LOCK_METHOD=POST", "TF_HTTP_UNLOCK_METHOD=DELETE")
+			command.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "EVENTS="+filepath.Join(dir, "events"), "FAIL_PHASE="+tc.failPhase, "PLAN_RC="+tc.planRC, "TF_HTTP_LOCK_METHOD=POST", "TF_HTTP_UNLOCK_METHOD=DELETE")
 			for _, key := range []string{"TF_VAR_grafana_url", "TF_VAR_grafana_auth", "TF_HTTP_ADDRESS", "TF_HTTP_LOCK_ADDRESS", "TF_HTTP_UNLOCK_ADDRESS", "TF_HTTP_USERNAME", "TF_HTTP_PASSWORD"} {
 				command.Env = append(command.Env, key+"=test")
 			}
@@ -137,20 +158,15 @@ if [ "$1" = "$FAIL_PHASE" ]; then exit 1; fi
 			if strings.Contains(string(out), "SENSITIVE-TEST-CREDENTIAL") {
 				t.Fatalf("credential leaked: %s", out)
 			}
-			if (err != nil) != (phase != "") {
-				t.Fatalf("phase=%q err=%v output=%s", phase, err, out)
+			if (err != nil) != (tc.failPhase != "") {
+				t.Fatalf("fail_phase=%q err=%v output=%s", tc.failPhase, err, out)
 			}
 			events, err := os.ReadFile(filepath.Join(dir, "events"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := strings.Fields(string(events))
-			want := []string{"fmt", "init", "validate", "plan", "show", "apply"}
-			if phase != "" {
-				want = want[:slices.Index(want, phase)+1]
-			}
-			if !slices.Equal(got, want) {
-				t.Fatalf("phases=%v want=%v", got, want)
+			if got := strings.Fields(string(events)); !slices.Equal(got, tc.want) {
+				t.Fatalf("phases=%v want=%v", got, tc.want)
 			}
 		})
 	}

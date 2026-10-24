@@ -18,6 +18,7 @@ import (
 type fakeRemote struct {
 	calls        []remoteCall
 	fail         map[string]error
+	failContains map[string]error
 	failTimes    map[string]int
 	failAttempts map[string]int
 	outputs      map[string]string
@@ -46,6 +47,11 @@ func (f *fakeRemote) Run(ctx context.Context, host config.Host, workdir, command
 	}
 	if err, ok := f.fail[command]; ok {
 		return "failed output", err
+	}
+	for match, err := range f.failContains {
+		if strings.Contains(command, match) {
+			return "failed output", err
+		}
 	}
 	for match, output := range f.outputs {
 		if strings.Contains(command, match) {
@@ -145,6 +151,9 @@ func TestEngineRunsOpenRCBuildJobToSuccess(t *testing.T) {
 	}
 	if hooks.enableCount != 1 {
 		t.Fatalf("enable hook calls = %d, want 1", hooks.enableCount)
+	}
+	if len(got.TargetResults) != 1 || got.TargetResults[0].Target != "zinohub" || got.TargetResults[0].Status != jobs.TargetSucceeded {
+		t.Fatalf("unexpected target results %#v", got.TargetResults)
 	}
 }
 
@@ -894,4 +903,142 @@ func newZinoHubHookServer(t *testing.T, cfg *config.Config) *zinoHubHookServer {
 	cfg.Targets["zinohub"] = target
 
 	return hooks
+}
+
+// terraformEngineConfig builds a minimal runtime config with a single
+// terraform target on a synced checkout.
+func terraformEngineConfig() *config.Config {
+	return &config.Config{
+		Hosts: map[string]config.Host{
+			"h1": {Address: "tf-host", Transport: "ssh", User: "root"},
+		},
+		Checkouts: map[string]config.Checkout{
+			"c1": {Repo: "r1", Host: "h1", Cwd: "/srv/repo"},
+		},
+		Targets: map[string]config.Target{
+			"tf": {
+				Checkout:    "c1",
+				Executor:    "terraform",
+				WatchPaths:  []string{"**"},
+				AllowedRefs: []string{"main"},
+				Terraform: &config.Terraform{
+					Root:     "monitoring",
+					Image:    "registry/ci@" + testDigest,
+					EnvFile:  "/etc/terraform/test.env",
+					StateKey: "test",
+					Apply:    true,
+				},
+			},
+		},
+	}
+}
+
+// A failed terraform run must fail the whole job and record the target as
+// failed in TargetResults. Whether apply actually ran is governed inside the
+// container script (see TestTerraformScriptFailsClosedWithoutLeakingOutput);
+// here the container command itself fails, which the engine must never
+// swallow.
+func TestEngineTerraformFailureFailsJobAndRecordsTargetResult(t *testing.T) {
+	t.Setenv("ZINO_DEPLOY_TOKEN", "test-token")
+
+	store := jobs.NewMemoryStore()
+	job, err := store.Create(context.Background(), jobs.Job{
+		Trigger:   "gitea-push",
+		Repo:      "r1",
+		Ref:       "main",
+		Status:    jobs.StatusRunning,
+		Targets:   []string{"tf"},
+		Checkouts: []string{"c1"},
+	})
+	if err != nil {
+		t.Fatalf("store.Create() error = %v", err)
+	}
+
+	remote := &fakeRemote{
+		failContains: map[string]error{
+			"docker run": errors.New("terraform plan failed (exit 1); sensitive output suppressed"),
+		},
+	}
+	engine := NewEngine(nil, store, remote)
+	engine.timeout = 5 * time.Second
+
+	engine.run(job.ID, planner.Plan{
+		RepoKey:      "r1",
+		RepoName:     "r1",
+		Ref:          "main",
+		After:        testRevision,
+		Targets:      []string{"tf"},
+		Checkouts:    []string{"c1"},
+		ChangedPaths: []string{"monitoring/main.tf"},
+	}, terraformEngineConfig())
+
+	got, ok, err := store.Get(context.Background(), job.ID)
+	if err != nil || !ok {
+		t.Fatalf("store.Get() error = %v ok = %v", err, ok)
+	}
+	if got.Status != jobs.StatusFailed {
+		t.Fatalf("unexpected status %q", got.Status)
+	}
+	if len(got.TargetResults) != 1 {
+		t.Fatalf("expected one target result, got %#v", got.TargetResults)
+	}
+	result := got.TargetResults[0]
+	if result.Target != "tf" || result.Status != jobs.TargetFailed {
+		t.Fatalf("unexpected target result %#v", result)
+	}
+	if !strings.Contains(result.Note, "terraform plan failed") {
+		t.Fatalf("target result note must carry the failure: %q", result.Note)
+	}
+	if !strings.Contains(got.Message, "tf") {
+		t.Fatalf("job message must name the failed target: %q", got.Message)
+	}
+}
+
+// When the checkout cannot be synced the target is skipped, the job still
+// fails, and the skip is recorded as the target outcome rather than success.
+func TestEngineCheckoutFailureRecordsSkippedTargetResult(t *testing.T) {
+	t.Setenv("ZINO_DEPLOY_TOKEN", "test-token")
+
+	store := jobs.NewMemoryStore()
+	job, err := store.Create(context.Background(), jobs.Job{
+		Trigger:   "gitea-push",
+		Repo:      "r1",
+		Ref:       "main",
+		Status:    jobs.StatusRunning,
+		Targets:   []string{"tf"},
+		Checkouts: []string{"c1"},
+	})
+	if err != nil {
+		t.Fatalf("store.Create() error = %v", err)
+	}
+
+	remote := &ctxRemote{}
+	engine := NewEngine(nil, store, remote)
+	engine.timeout = 5 * time.Second
+
+	// An empty After forces terraformRevision to "missing", which fails the
+	// checkout sync before any mutation (see TestTerraformCheckoutUsesJobRevision).
+	engine.run(job.ID, planner.Plan{
+		RepoKey:      "r1",
+		RepoName:     "r1",
+		Ref:          "main",
+		After:        "",
+		Targets:      []string{"tf"},
+		Checkouts:    []string{"c1"},
+		ChangedPaths: []string{"monitoring/main.tf"},
+	}, terraformEngineConfig())
+
+	got, ok, err := store.Get(context.Background(), job.ID)
+	if err != nil || !ok {
+		t.Fatalf("store.Get() error = %v ok = %v", err, ok)
+	}
+	if got.Status != jobs.StatusFailed {
+		t.Fatalf("unexpected status %q", got.Status)
+	}
+	if len(got.TargetResults) != 1 || got.TargetResults[0].Target != "tf" || got.TargetResults[0].Status != jobs.TargetSkipped {
+		t.Fatalf("unexpected target results %#v", got.TargetResults)
+	}
+	if !strings.Contains(got.TargetResults[0].Note, "checkout sync failed") {
+		t.Fatalf("skip reason missing from target result: %#v", got.TargetResults[0])
+	}
 }
