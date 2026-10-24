@@ -228,7 +228,11 @@ func (e *Engine) execute(ctx context.Context, jobID string, plan planner.Plan, c
 				}
 			}
 			if syncErr == nil {
-				syncErr = e.syncCheckout(ctx, jobID, plan.RepoName, checkoutName, host, checkout.Cwd, plan.Ref, terraformRevision(cfg, targetNames, plan.After))
+				revision := terraformRevision(cfg, targetNames, plan.After)
+				if plan.Retry && plan.After != "" {
+					revision = plan.After
+				}
+				syncErr = e.syncCheckout(ctx, jobID, plan.RepoName, checkoutName, host, checkout.Cwd, plan.Ref, revision)
 			}
 			if err := syncErr; err != nil {
 				checkoutReady = false
@@ -371,7 +375,7 @@ func (e *Engine) syncCheckout(ctx context.Context, jobID, repo, checkoutName str
 	resetCommand := "git reset --hard origin/" + shellQuote(ref)
 	if revision != "" {
 		if !gitRevisionRE.MatchString(revision) {
-			return fmt.Errorf("checkout %s: invalid Terraform revision", checkoutName)
+			return fmt.Errorf("checkout %s: invalid deployment revision", checkoutName)
 		}
 		resetCommand = "git reset --hard " + shellQuote(revision)
 	}

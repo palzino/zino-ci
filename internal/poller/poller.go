@@ -3,7 +3,7 @@
 // Gitea push.
 //
 // The durable cursor for each repo/ref is the newest non-rejected job in the
-// job store, regardless of trigger. A poll never advances anything in memory
+// job store, excluding manual retries. A poll never advances anything in memory
 // until the resulting job has been persisted, so a restart (including a
 // self-deploy) resumes from the store without replaying work.
 package poller
@@ -372,8 +372,9 @@ func (p *Poller) pollRef(ctx context.Context, cfg *config.Config, token string, 
 	return nil
 }
 
-// cursorFor returns the newest non-rejected After for repo/ref, and whether
-// any job for it is still planned or running. List is newest first.
+// cursorFor returns the newest non-rejected, non-retry After for repo/ref,
+// and whether any job (including a retry) is still planned or running. A
+// manual retry of an old commit must not rewind the polling cursor.
 func cursorFor(existing []jobs.Job, repoName, ref string) (cursor string, inFlight bool) {
 	for _, job := range existing {
 		if job.Repo != repoName || job.Ref != ref {
@@ -382,7 +383,7 @@ func cursorFor(existing []jobs.Job, repoName, ref string) (cursor string, inFlig
 		if job.Status == jobs.StatusPlanned || job.Status == jobs.StatusRunning {
 			return "", true
 		}
-		if cursor == "" && job.Status != jobs.StatusRejected && job.After != "" {
+		if cursor == "" && job.RetrySource() == "" && job.Status != jobs.StatusRejected && job.After != "" {
 			cursor = job.After
 		}
 	}

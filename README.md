@@ -297,6 +297,7 @@ The web UI includes:
 - active run visibility
 - detailed execution timeline
 - per-step output
+- authenticated retries from failed-job details, with each attempt kept in history
 
 ## Config model
 
@@ -782,8 +783,24 @@ and recovery, never automatic force-unlock.
 
 Job output includes the source SHA, image digest, phase results and aggregate
 create/update/delete/import counts. Raw Terraform output is suppressed because
-provider errors and plans can contain credentials. A failed job is terminal;
-fix the cause and submit a new commit affecting that Terraform root to retry. Polling does not retry failed deployments automatically.
+provider errors and plans can contain credentials. After fixing the cause,
+open the failed job and choose **Retry deployment**, or submit a new commit
+affecting that Terraform root. Polling does not retry failed deployments automatically.
+
+The retry button asks for the existing deployment webhook token and uses it
+for one authenticated request; it does not save the token. Retries create a new
+job linked to the failed record, preserving the original logs. All original
+targets run again, including targets that previously succeeded, using current
+configuration and branch permissions. Git-synced checkouts retry the recorded
+commit when available; legacy jobs without a recorded commit use the current
+branch, and checkouts with sync disabled use their existing contents. A queued
+or running retry prevents another retry of the same source job.
+
+API clients can also `POST /api/jobs/{id}/retry` with the configured webhook
+authentication header. Only failed jobs are eligible. A successful request
+returns HTTP 202 with the new job and a `Location` header for its detail page;
+HTTP 409 indicates an active retry or a job/configuration that is no longer
+eligible. Manual retries do not rewind the GitHub poller's cursor.
 
 GitHub Terraform workflows perform credential-free formatting, backend-disabled
 initialization and validation on pull requests. They no longer access LAN state,

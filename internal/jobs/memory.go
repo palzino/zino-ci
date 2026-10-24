@@ -26,6 +26,13 @@ func (s *MemoryStore) Ping(context.Context) error { return nil }
 func (s *MemoryStore) Create(_ context.Context, job Job) (Job, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if job.RetrySource() != "" && (job.Status == StatusPlanned || job.Status == StatusRunning) {
+		for _, existing := range s.jobs {
+			if existing.Trigger == job.Trigger && (existing.Status == StatusPlanned || existing.Status == StatusRunning) {
+				return Job{}, ErrRetryInProgress
+			}
+		}
+	}
 
 	now := time.Now().UTC()
 	job.ID = newID()

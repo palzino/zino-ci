@@ -88,6 +88,7 @@ type GiteaCommitHead struct {
 }
 
 type Plan struct {
+	Retry         bool
 	RepoKey       string
 	RepoName      string
 	Ref           string
@@ -98,6 +99,38 @@ type Plan struct {
 	Checkouts     []string
 	RolloutGroups []string
 	Message       string
+}
+
+// PlanRetry preserves the original target set but resolves its execution
+// dependencies against the current configuration. A retry cannot bypass a
+// removed repository, branch restriction, or moved/removed target.
+func PlanRetry(cfg *config.Config, original Plan) (Plan, error) {
+	repoKey, repo, ok := findRepo(cfg, original.RepoName)
+	if !ok {
+		return Plan{}, fmt.Errorf("repository %q is no longer configured", original.RepoName)
+	}
+	if original.Ref == "" || !matchesRef(repo.AllowedRefs, original.Ref) {
+		return Plan{}, fmt.Errorf("branch %q is no longer allowed", original.Ref)
+	}
+	if len(original.Targets) == 0 {
+		return Plan{}, fmt.Errorf("this job has no deployment targets to retry")
+	}
+	for _, name := range original.Targets {
+		target, ok := cfg.Targets[name]
+		checkout, checkoutOK := cfg.Checkouts[target.Checkout]
+		if !ok || !checkoutOK || checkout.Repo != repoKey {
+			return Plan{}, fmt.Errorf("target %q is no longer configured for this repository", name)
+		}
+		if len(target.AllowedRefs) > 0 && !matchesRef(target.AllowedRefs, original.Ref) {
+			return Plan{}, fmt.Errorf("target %q no longer allows branch %q", name, original.Ref)
+		}
+	}
+	original.Retry = true
+	original.RepoKey = repoKey
+	original.Checkouts = uniqueCheckouts(cfg, original.Targets)
+	original.RolloutGroups = matchedRolloutGroups(cfg, repoKey, original.Ref, original.Targets)
+	original.Message = "retry queued"
+	return original, nil
 }
 
 func PlanGiteaPush(cfg *config.Config, payload GiteaPushPayload) (Plan, error) {

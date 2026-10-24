@@ -155,6 +155,9 @@ type pageInfo struct {
 }
 
 type detailView struct {
+	CanRetry       bool
+	RetryHeader    string
+	RetryPrefix    string
 	Job            jobs.Job
 	TraceID        string
 	SucceededSteps int
@@ -230,6 +233,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /health", s.handleHealth)
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
 	s.mux.HandleFunc("GET /jobs/{id}", s.handleJobDetail)
+	s.mux.HandleFunc("POST /api/jobs/{id}/retry", s.handleJobRetry)
 	s.mux.HandleFunc("GET /api/jobs", s.handleJobsAPI)
 	s.mux.HandleFunc("GET /api/jobs/{id}", s.handleJobAPI)
 	s.mux.HandleFunc("GET /api/poller", s.handlePollerAPI)
@@ -422,7 +426,11 @@ func (s *Server) handleJobDetail(w http.ResponseWriter, r *http.Request) {
 		outcomes = append(outcomes, outcome)
 	}
 
+	snapshot := s.runtime.Snapshot()
 	if err := s.detailTmpl.Execute(w, detailView{
+		CanRetry:       job.Status == jobs.StatusFailed && s.executor != nil,
+		RetryHeader:    snapshot.Config.Auth.WebhookHeader,
+		RetryPrefix:    snapshot.Config.Auth.WebhookTokenPrefix,
 		Job:            job,
 		TraceID:        observability.TraceIDFromTraceparent(job.Traceparent),
 		SucceededSteps: succeeded,
@@ -751,7 +759,7 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 // Neostyle intentionally preserves the original console palette (true-black
 // void, NERV orange labels, phosphor green data, cyan wireframes, red alerts,
 // CRT scanlines and measurement grids). Candy Dark is a dark plum/lilac/mint
-// variant; Barbie Pink is a light pink/magenta variant. Statuses always pair a
+// variant; Barbie Pink pairs deep rose surfaces with hot-pink accents. Statuses always pair a
 // text label with a distinct glyph so color is never the only signal.
 const uiStylesheet = `
 :root, [data-theme="neostyle"] {
@@ -828,34 +836,35 @@ const uiStylesheet = `
   --deco-grid: 0.5;
 }
 [data-theme="barbie"] {
-  --bg: #fff0f7;
-  --bg-glow-1: rgba(255, 95, 176, 0.12);
-  --bg-glow-2: rgba(255, 214, 234, 0.6);
-  --surface: #ffe9f4;
-  --surface-raised: #ffdcec;
-  --border: rgba(224, 33, 138, 0.3);
-  --border-strong: rgba(224, 33, 138, 0.55);
-  --text: #4a0f31;
-  --text-dim: #88436d;
-  --text-faint: rgba(74, 15, 49, 0.09);
-  --accent: #b8156f;
-  --accent-dim: #b8156f;
-  --accent-hot: #ff5fb0;
-  --accent-faint: rgba(224, 33, 138, 0.07);
-  --ok: #086a48;
-  --ok-dim: #0a6e4c;
-  --ok-faint: rgba(12, 138, 95, 0.1);
-  --info: #8224bd;
-  --info-dim: #7a1fb0;
-  --info-faint: rgba(155, 48, 217, 0.1);
-  --warn: #885000;
-  --warn-faint: rgba(178, 106, 0, 0.12);
-  --danger: #b50740;
-  --danger-faint: rgba(209, 8, 76, 0.12);
-  --console-bg: #2c0723;
-  --console-text: #ffb8dc;
-  --console-border: rgba(255, 184, 220, 0.3);
-  --banner-ink: #ffffff;
+  color-scheme: dark;
+  --bg: #190d17;
+  --bg-glow-1: rgba(242, 118, 186, 0.07);
+  --bg-glow-2: rgba(199, 77, 135, 0.05);
+  --surface: #261321;
+  --surface-raised: #321b2a;
+  --border: rgba(242, 118, 186, 0.22);
+  --border-strong: rgba(242, 118, 186, 0.4);
+  --text: #f1d5e5;
+  --text-dim: #bd8da8;
+  --text-faint: rgba(241, 213, 229, 0.08);
+  --accent: #f276ba;
+  --accent-dim: #d18ab1;
+  --accent-hot: #ff9dcf;
+  --accent-faint: rgba(242, 118, 186, 0.08);
+  --ok: #a4d6b3;
+  --ok-dim: #7ab58e;
+  --ok-faint: rgba(164, 214, 179, 0.1);
+  --info: #c4a0ef;
+  --info-dim: #aa83cd;
+  --info-faint: rgba(196, 160, 239, 0.12);
+  --warn: #e7bd86;
+  --warn-faint: rgba(231, 189, 134, 0.1);
+  --danger: #ff8d9e;
+  --danger-faint: rgba(255, 141, 158, 0.12);
+  --console-bg: #160b13;
+  --console-text: #e9b3d0;
+  --console-border: rgba(242, 118, 186, 0.22);
+  --banner-ink: #190d17;
   --radius: 14px;
   --stamp-rotate: 3deg;
   --deco-scanlines: 0;
@@ -1436,6 +1445,12 @@ dd { margin: 0; color: var(--text); font-size: 0.75rem; }
 }
 .console-raw .console { white-space: pre; word-break: normal; }
 .note-line { color: var(--text-dim); font-size: 0.7rem; letter-spacing: 0.05em; }
+.retry-dialog { width: min(32rem, calc(100% - 2rem)); color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius); padding: 1.2rem; }
+.retry-dialog::backdrop { background: rgba(0, 0, 0, 0.65); }
+.retry-dialog p { line-height: 1.6; font-size: 0.8rem; }
+.retry-dialog input { width: 100%; margin: 0.6rem 0; }
+.retry-actions { display: flex; gap: 0.6rem; margin-top: 0.8rem; }
+.retry-error { color: var(--danger); }
 @media (max-width: 920px) {
   .detail-grid,
   .layout { grid-template-columns: 1fr; }
@@ -1540,6 +1555,41 @@ const uiScript = `
   if (reset) {
     reset.addEventListener('click', function () {
       save({ repo: '', ref: '', status: '', gating: '', page: '' }, true);
+    });
+  }
+
+  var retryButton = document.querySelector('[data-retry-job]');
+  if (retryButton) {
+    var dialog = document.getElementById('retry-dialog');
+    var form = document.getElementById('retry-form');
+    var token = document.getElementById('retry-token');
+    var error = document.getElementById('retry-error');
+    var submit = document.getElementById('retry-submit');
+    var retryPending = false;
+    retryButton.addEventListener('click', function () { error.textContent = ''; dialog.showModal(); });
+    document.getElementById('retry-cancel').addEventListener('click', function () { dialog.close(); });
+    dialog.addEventListener('close', function () { token.value = ''; });
+    form.addEventListener('submit', async function (event) {
+      event.preventDefault();
+      if (retryPending) return;
+      retryPending = true;
+      submit.disabled = true;
+      error.textContent = '';
+      var headers = {};
+      var prefix = retryButton.getAttribute('data-retry-prefix');
+      headers[retryButton.getAttribute('data-retry-header')] = (prefix ? prefix + ' ' : '') + token.value;
+      token.value = '';
+      try {
+        var response = await fetch('/api/jobs/' + encodeURIComponent(retryButton.getAttribute('data-retry-job')) + '/retry', {method: 'POST', headers: headers});
+        if (!response.ok) { throw new Error(await response.text()); }
+        var job = await response.json();
+        location.assign('/jobs/' + encodeURIComponent(job.id));
+      } catch (err) {
+        error.textContent = err.message || 'Retry could not be queued.';
+      } finally {
+        retryPending = false;
+        submit.disabled = false;
+      }
     });
   }
 })();
@@ -1793,6 +1843,23 @@ const detailTemplate = `<!doctype html>
     <div class="banner banner-rejected">webhook rejected · no deployment attempted</div>
     {{else if or (eq .Job.Status "planned") (eq .Job.Status "running")}}
     <div class="banner banner-live">execution active</div>
+    {{end}}
+
+    {{if .Job.RetrySource}}<p class="note-line">Retry of <a class="wire" href="/jobs/{{.Job.RetrySource}}">{{.Job.RetrySource}}</a></p>{{end}}
+    {{if .CanRetry}}
+    <p><button type="button" class="chip" data-retry-job="{{.Job.ID}}" data-retry-header="{{.RetryHeader}}" data-retry-prefix="{{.RetryPrefix}}">↻ retry deployment</button></p>
+    <dialog id="retry-dialog" class="retry-dialog" aria-labelledby="retry-title">
+      <form id="retry-form">
+        <h2 id="retry-title">Retry deployment</h2>
+        <p>Run all original targets again with the current configuration. The original run and logs will be kept.</p>
+        <p>{{if .Job.After}}Synced checkouts will use recorded commit <code>{{shortCommit .Job.After}}</code>.{{else}}No commit was recorded; synced checkouts will use the current branch.{{end}} Checkouts configured without Git sync use their existing contents.</p>
+        <label class="field-label" for="retry-token">Deployment token</label>
+        <input id="retry-token" class="control" type="password" required autocomplete="off">
+        <p class="note-line">Use the webhook token. It is used for this request and is not saved.</p>
+        <p id="retry-error" class="retry-error" role="alert"></p>
+        <div class="retry-actions"><button id="retry-submit" class="chip" type="submit">Retry deployment</button><button id="retry-cancel" class="chip" type="button">Cancel</button></div>
+      </form>
+    </dialog>
     {{end}}
 
     <section class="detail-grid">

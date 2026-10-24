@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 )
@@ -26,6 +27,19 @@ const (
 
 // SelfDeployTarget is the config target that restarts zino-ci itself.
 const SelfDeployTarget = "zino-ci"
+
+const RetryTriggerPrefix = "retry:"
+
+var ErrRetryInProgress = errors.New("a retry of this job is already queued or running")
+
+// RetrySource identifies the original record without changing its history.
+func (j Job) RetrySource() string {
+	source, found := strings.CutPrefix(j.Trigger, RetryTriggerPrefix)
+	if !found {
+		return ""
+	}
+	return source
+}
 
 type Job struct {
 	ID                 string         `json:"id"`
