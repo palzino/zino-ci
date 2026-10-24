@@ -1231,12 +1231,51 @@ const indexTemplate = `<!doctype html>
       var el = document.getElementById('poll-countdown');
       if (!el) return;
       var next = el.parentElement.dataset.next ? Date.parse(el.parentElement.dataset.next) : NaN;
+      var refreshing = false;
+      var lastRefresh = 0;
+
+      function fmt(ms) {
+        var s = Math.max(0, Math.round(ms / 1000));
+        var m = Math.floor(s / 60);
+        return (m > 0 ? m + 'm ' : '') + (s % 60) + 's';
+      }
+
+      // Poll the read API once the countdown goes due, so the timer resets to
+      // the next cycle instead of hanging at zero until a page reload.
+      async function refresh() {
+        if (refreshing || Date.now() - lastRefresh < 3000) return;
+        refreshing = true;
+        lastRefresh = Date.now();
+        try {
+          var res = await fetch('/api/poller');
+          if (!res.ok) return;
+          var st = await res.json();
+          if (st && st.enabled && st.next_poll_at) {
+            var t = Date.parse(st.next_poll_at);
+            if (!isNaN(t)) {
+              next = t;
+              el.textContent = fmt(t - Date.now());
+            }
+          } else if (st && !st.enabled) {
+            next = NaN;
+            el.textContent = 'off';
+          }
+        } catch (e) {
+          // Network blip: keep the current display and retry on a later tick.
+        } finally {
+          refreshing = false;
+        }
+      }
+
       function tick() {
         if (isNaN(next)) { el.textContent = 'scheduled'; return; }
-        var s = Math.round((next - Date.now()) / 1000);
-        if (s <= 0) { el.textContent = 'due now'; return; }
-        var m = Math.floor(s / 60);
-        el.textContent = (m > 0 ? m + 'm ' : '') + (s % 60) + 's';
+        var remain = next - Date.now();
+        if (remain <= 0) {
+          el.textContent = 'polling…';
+          refresh();
+          return;
+        }
+        el.textContent = fmt(remain);
       }
       tick();
       setInterval(tick, 1000);
