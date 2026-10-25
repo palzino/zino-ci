@@ -99,8 +99,10 @@ func main() {
 		server.Handler(),
 		"zino-ci.http",
 		otelhttp.WithSpanNameFormatter(func(_ string, r *http.Request) string {
+			// Go 1.22+ patterns already include the method ("GET /api/poller");
+			// prefixing r.Method again made Tempo show "GET GET /api/poller".
 			if r.Pattern != "" {
-				return r.Method + " " + r.Pattern
+				return r.Pattern
 			}
 			return r.Method + " " + r.URL.Path
 		}),

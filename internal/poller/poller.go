@@ -29,6 +29,8 @@ import (
 	"zino-ci/internal/jobs"
 	"zino-ci/internal/logger"
 	"zino-ci/internal/planner"
+
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 
 const (
@@ -122,7 +124,12 @@ type etagEntry struct {
 // New builds a poller. A nil client gets a default with a bounded timeout.
 func New(runtime *config.Runtime, store jobs.Store, executor Executor, client *http.Client) *Poller {
 	if client == nil {
-		client = &http.Client{Timeout: requestTimeout}
+		// otelhttp gives outbound GitHub/Gitea polls client spans and trace
+		// propagation, mirroring deploy.Engine's HTTP client.
+		client = &http.Client{
+			Timeout:   requestTimeout,
+			Transport: otelhttp.NewTransport(http.DefaultTransport),
+		}
 	}
 	return &Poller{
 		runtime:  runtime,
