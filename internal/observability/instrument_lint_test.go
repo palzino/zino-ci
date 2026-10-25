@@ -89,6 +89,7 @@ func TestInstrumentDeclarationsLint(t *testing.T) {
 	root := moduleRoot(t)
 
 	var violations []string
+	var parsed, checked int
 	fset := token.NewFileSet()
 	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
@@ -111,6 +112,7 @@ func TestInstrumentDeclarationsLint(t *testing.T) {
 			violations = append(violations, path+": parse error: "+parseErr.Error())
 			return nil
 		}
+		parsed++
 
 		ast.Inspect(file, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
@@ -135,6 +137,7 @@ func TestInstrumentDeclarationsLint(t *testing.T) {
 				return true
 			}
 			pos := fset.Position(lit.Pos()).String()
+			checked++
 
 			if histogramCreators[method] {
 				hasUnit := false
@@ -168,6 +171,13 @@ func TestInstrumentDeclarationsLint(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("walking module: %v", err)
+	}
+
+	// A walker that stops seeing the tree would pass every assertion while
+	// checking nothing, which is the false green this lint exists to prevent.
+	// This module declares instruments, so seeing none is always a bug here.
+	if checked == 0 {
+		t.Fatalf("lint parsed %d Go files but found no instrument declarations; the walker or the module root changed", parsed)
 	}
 
 	for _, v := range violations {
