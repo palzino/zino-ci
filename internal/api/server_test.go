@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"zino-ci/internal/buildinfo"
 	"zino-ci/internal/config"
 	"zino-ci/internal/jobs"
 	"zino-ci/internal/mcpserver"
@@ -59,6 +60,16 @@ func TestHealthReturnsServiceStatus(t *testing.T) {
 			}
 			if _, ok := payload["uptime_seconds"]; !ok {
 				t.Fatalf("expected uptime_seconds in payload %#v", payload)
+			}
+			// Self-deploy waits compare instance_id across the restart (ZDX-58).
+			if id, _ := payload["instance_id"].(string); id == "" || id != buildinfo.Current().InstanceID {
+				t.Fatalf("expected this process's instance_id in payload %#v", payload)
+			}
+			if started, _ := payload["started_at"].(string); started == "" {
+				t.Fatalf("expected started_at in payload %#v", payload)
+			}
+			if _, ok := payload["build_revision"]; !ok {
+				t.Fatalf("expected build_revision in payload %#v", payload)
 			}
 			checks, ok := payload["checks"].(map[string]any)
 			if !ok || checks["config"] != "ok" {

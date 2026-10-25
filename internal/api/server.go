@@ -17,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
 
+	"zino-ci/internal/buildinfo"
 	"zino-ci/internal/config"
 	"zino-ci/internal/jobs"
 	"zino-ci/internal/logger"
@@ -253,6 +254,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	// Includes a DB ping so readiness fails when Postgres is unreachable.
 	snapshot := s.runtime.Snapshot()
 	uptime := time.Since(s.startedAt).Round(time.Second)
+	build := buildinfo.Current()
 
 	jobsCheck := "ok"
 	status := "ok"
@@ -276,6 +278,14 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"environment":      snapshot.Config.Observability.Environment,
 		"config_loaded_at": snapshot.LoadedAt.UTC(),
 		"uptime_seconds":   int(uptime.Seconds()),
+		// started_at and instance_id identify this process. Self-deploy waits
+		// require instance_id to change so the process being replaced can never
+		// satisfy its own post-deploy health check (ZDX-58).
+		"started_at":     s.startedAt,
+		"instance_id":    build.InstanceID,
+		"build_revision": build.Revision,
+		"build_time":     build.RevisionTime,
+		"build_modified": build.Modified,
 		"checks": map[string]string{
 			"config": "ok",
 			"jobs":   jobsCheck,

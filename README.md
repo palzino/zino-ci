@@ -167,6 +167,8 @@ Targets can define local HTTP hooks around executor work:
 
 Wait hooks support `expect_json_bool` for a top-level boolean response field, such as ZinoHub's `safe_to_stop` deployment status.
 
+`post_wait_http` checks also support `expect_json_changed: <field>`. The field is read from the same URL before the target deploys, and the check passes only once a different non-empty value answers. Use it with `instance_id` so a restarted service's old process cannot satisfy its own health check. Targets marked `self_restart: true` (zino-ci itself) require it, run last in their job, and make `satisfied_by_self_restart: true` targets on the same checkout redundant. See [PHASE0-SELF-DEPLOY.md](PHASE0-SELF-DEPLOY.md#self-restart-and-config-reload-in-one-job-zdx-58).
+
 ## Architecture
 
 ```mermaid

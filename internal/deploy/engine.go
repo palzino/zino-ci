@@ -208,7 +208,7 @@ func (e *Engine) persistJob(ctx context.Context, jobID string, mutate func(*jobs
 func (e *Engine) execute(ctx context.Context, jobID string, plan planner.Plan, cfg *config.Config) error {
 	var failures []targetFailure
 
-	for _, checkoutName := range plan.Checkouts {
+	for _, checkoutName := range selfRestartCheckoutsLast(cfg, plan.Targets, plan.Checkouts) {
 		checkout := cfg.Checkouts[checkoutName]
 		host := cfg.Hosts[checkout.Host]
 		targetNames := targetsForCheckout(cfg, plan.Targets, checkoutName)
@@ -219,6 +219,7 @@ func (e *Engine) execute(ctx context.Context, jobID string, plan planner.Plan, c
 
 		checkoutReady := true
 		var checkoutErr error
+		var checkoutHead string
 		if checkout.RequiresSync() {
 			var syncErr error
 			for _, name := range targetNames {
@@ -232,7 +233,7 @@ func (e *Engine) execute(ctx context.Context, jobID string, plan planner.Plan, c
 				if plan.Retry && plan.After != "" {
 					revision = plan.After
 				}
-				syncErr = e.syncCheckout(ctx, jobID, plan.RepoName, checkoutName, host, checkout.Cwd, plan.Ref, revision)
+				checkoutHead, syncErr = e.syncCheckoutHead(ctx, jobID, plan.RepoName, checkoutName, host, checkout.Cwd, plan.Ref, revision)
 			}
 			if err := syncErr; err != nil {
 				checkoutReady = false
@@ -247,8 +248,9 @@ func (e *Engine) execute(ctx context.Context, jobID string, plan planner.Plan, c
 			}
 		}
 
-		for _, targetName := range targetNames {
+		runTarget := func(targetName string, beforeDeploy func(context.Context)) {
 			unlockTarget := e.acquireLock(ctx, "target:"+targetName, "target", targetName)
+			defer unlockTarget()
 			if !checkoutReady {
 				failures = append(failures, targetFailure{
 					Target:   targetName,
@@ -265,11 +267,10 @@ func (e *Engine) execute(ctx context.Context, jobID string, plan planner.Plan, c
 					"checkout", checkoutName,
 					"reason", checkoutErr,
 				)
-				unlockTarget()
-				continue
+				return
 			}
 
-			if err := e.executeTarget(ctx, jobID, plan.RepoName, plan.Ref, plan.After, targetName, plan.ChangedPaths, preComposeServices[targetName], cfg); err != nil {
+			if err := e.executeTarget(ctx, jobID, plan.RepoName, plan.Ref, plan.After, targetName, plan.ChangedPaths, preComposeServices[targetName], cfg, beforeDeploy); err != nil {
 				failures = append(failures, targetFailure{
 					Target: targetName,
 					Reason: err.Error(),
@@ -282,11 +283,37 @@ func (e *Engine) execute(ctx context.Context, jobID string, plan planner.Plan, c
 					"target", targetName,
 					"error", err,
 				)
-				unlockTarget()
-				continue
+				return
 			}
 			e.recordTargetResult(ctx, jobID, targetName, jobs.TargetSucceeded, "")
-			unlockTarget()
+		}
+
+		// ZDX-58: a self_restart target replaces the process running this job,
+		// so it runs last, and anything after its deploy phase never runs in
+		// this process. Targets satisfied by that restart (the config reload)
+		// are deferred: recorded as skipped once the restart is about to
+		// happen, or run normally if the restart target fails before then.
+		order := orderSelfRestartTargets(cfg, targetNames)
+		for _, targetName := range order.normal {
+			runTarget(targetName, nil)
+		}
+		satisfied := map[string]bool{}
+		for _, restartName := range order.restart {
+			runTarget(restartName, func(hookCtx context.Context) {
+				e.recordSelfRestartPending(hookCtx, jobID, plan.RepoName, restartName, cfg.Targets[restartName], checkoutHead)
+				for _, name := range order.satisfied {
+					if satisfied[name] {
+						continue
+					}
+					satisfied[name] = true
+					e.recordSatisfiedBySelfRestart(hookCtx, jobID, plan.RepoName, name, restartName)
+				}
+			})
+		}
+		for _, targetName := range order.satisfied {
+			if !satisfied[targetName] {
+				runTarget(targetName, nil)
+			}
 		}
 
 		unlockCheckout()
@@ -363,6 +390,13 @@ func (e *Engine) recordTargetResult(ctx context.Context, jobID, targetName strin
 }
 
 func (e *Engine) syncCheckout(ctx context.Context, jobID, repo, checkoutName string, host config.Host, cwd, ref, revision string) error {
+	_, err := e.syncCheckoutHead(ctx, jobID, repo, checkoutName, host, cwd, ref, revision)
+	return err
+}
+
+// syncCheckoutHead syncs the checkout and returns the commit it now holds
+// (the `git rev-parse HEAD` output), or "" when that is not a full SHA.
+func (e *Engine) syncCheckoutHead(ctx context.Context, jobID, repo, checkoutName string, host config.Host, cwd, ref, revision string) (string, error) {
 	ctx, span := otel.Tracer(observability.TracerDeploy).Start(ctx, "deploy.checkout")
 	defer span.End()
 	span.SetAttributes(
@@ -375,7 +409,7 @@ func (e *Engine) syncCheckout(ctx context.Context, jobID, repo, checkoutName str
 	resetCommand := "git reset --hard origin/" + shellQuote(ref)
 	if revision != "" {
 		if !gitRevisionRE.MatchString(revision) {
-			return fmt.Errorf("checkout %s: invalid deployment revision", checkoutName)
+			return "", fmt.Errorf("checkout %s: invalid deployment revision", checkoutName)
 		}
 		resetCommand = "git reset --hard " + shellQuote(revision)
 	}
@@ -389,16 +423,23 @@ func (e *Engine) syncCheckout(ctx context.Context, jobID, repo, checkoutName str
 		{name: "git rev-parse", command: "git rev-parse HEAD"},
 	}
 
+	var head string
 	for _, step := range steps {
-		if _, err := e.runStep(ctx, jobID, repo, checkoutName, "", checkoutName, step.name, host, cwd, step.command); err != nil {
+		output, err := e.runStep(ctx, jobID, repo, checkoutName, "", checkoutName, step.name, host, cwd, step.command)
+		if err != nil {
 			span.RecordError(err)
 			span.SetStatus(codes.Error, err.Error())
-			return fmt.Errorf("checkout %s: %w", checkoutName, err)
+			return "", fmt.Errorf("checkout %s: %w", checkoutName, err)
+		}
+		if step.name == "git rev-parse" {
+			if trimmed := strings.TrimSpace(output); gitRevisionRE.MatchString(trimmed) {
+				head = trimmed
+			}
 		}
 	}
 
 	span.SetStatus(codes.Ok, "")
-	return nil
+	return head, nil
 }
 
 func (e *Engine) capturePreComposeServices(ctx context.Context, jobID string, plan planner.Plan, cfg *config.Config, targetNames []string, host config.Host, cwd string) map[string][]string {
@@ -430,7 +471,9 @@ func (e *Engine) capturePreComposeServices(ctx context.Context, jobID string, pl
 	return pre
 }
 
-func (e *Engine) executeTarget(ctx context.Context, jobID, repo, ref, revision, targetName string, changedPaths []string, preComposeServices []string, cfg *config.Config) (err error) {
+// beforeDeploy, when set, runs once after a build-type target's build steps
+// succeed and before any stop/deploy step can restart its service.
+func (e *Engine) executeTarget(ctx context.Context, jobID, repo, ref, revision, targetName string, changedPaths []string, preComposeServices []string, cfg *config.Config, beforeDeploy func(context.Context)) (err error) {
 	ctx, span := otel.Tracer(observability.TracerDeploy).Start(ctx, "deploy.target")
 	defer span.End()
 
@@ -461,8 +504,14 @@ func (e *Engine) executeTarget(ctx context.Context, jobID, repo, ref, revision, 
 	if err = e.runHTTPActions(ctx, jobID, repo, targetName, "pre-http", target.PreHTTP); err != nil {
 		return err
 	}
-	if err = e.waitHTTP(ctx, jobID, repo, targetName, "pre-wait-http", target.PreWaitHTTP); err != nil {
+	if err = e.waitHTTP(ctx, jobID, repo, targetName, "pre-wait-http", target.PreWaitHTTP, nil); err != nil {
 		return err
+	}
+	postWaitBaselines := e.capturePostWaitBaselines(ctx, target.PostWaitHTTP)
+	runBeforeDeploy := func() {
+		if beforeDeploy != nil {
+			beforeDeploy(ctx)
+		}
 	}
 
 	switch target.Executor {
@@ -478,6 +527,7 @@ func (e *Engine) executeTarget(ctx context.Context, jobID, repo, ref, revision, 
 				return err
 			}
 		}
+		runBeforeDeploy()
 		if strings.TrimSpace(target.ServiceControl.Stop) != "" {
 			if err = e.runServiceStop(ctx, jobID, repo, targetName, target, host); err != nil {
 				return err
@@ -503,6 +553,7 @@ func (e *Engine) executeTarget(ctx context.Context, jobID, repo, ref, revision, 
 				return err
 			}
 		}
+		runBeforeDeploy()
 		if err = e.runServiceStop(ctx, jobID, repo, targetName, target, host); err != nil {
 			return err
 		}
@@ -552,7 +603,7 @@ func (e *Engine) executeTarget(ctx context.Context, jobID, repo, ref, revision, 
 		return fmt.Errorf("target %s: executor %s is not implemented", targetName, target.Executor)
 	}
 
-	if err = e.waitHTTP(ctx, jobID, repo, targetName, "post-wait-http", target.PostWaitHTTP); err != nil {
+	if err = e.waitHTTP(ctx, jobID, repo, targetName, "post-wait-http", target.PostWaitHTTP, postWaitBaselines); err != nil {
 		return err
 	}
 	if err = e.runHTTPActions(ctx, jobID, repo, targetName, "post-http", target.PostHTTP); err != nil {
@@ -838,20 +889,26 @@ func (e *Engine) runHTTPAction(ctx context.Context, jobID, repo, targetName, ste
 	return output, nil
 }
 
-func (e *Engine) waitHTTP(ctx context.Context, jobID, repo, targetName, phase string, waits []config.HTTPWait) error {
-	for _, wait := range waits {
+// waitHTTP runs each wait in order. baselines, when non-nil, is aligned with
+// waits and holds the pre-deploy value of each wait's expect_json_changed field.
+func (e *Engine) waitHTTP(ctx context.Context, jobID, repo, targetName, phase string, waits []config.HTTPWait, baselines []string) error {
+	for i, wait := range waits {
 		stepName := strings.TrimSpace(wait.Name)
 		if stepName == "" {
 			stepName = phase
 		}
-		if _, err := e.waitHTTPCheck(ctx, jobID, repo, targetName, stepName, wait); err != nil {
+		baseline := ""
+		if i < len(baselines) {
+			baseline = baselines[i]
+		}
+		if _, err := e.waitHTTPCheck(ctx, jobID, repo, targetName, stepName, wait, baseline); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (e *Engine) waitHTTPCheck(ctx context.Context, jobID, repo, targetName, stepName string, wait config.HTTPWait) (string, error) {
+func (e *Engine) waitHTTPCheck(ctx context.Context, jobID, repo, targetName, stepName string, wait config.HTTPWait, baseline string) (string, error) {
 	ctx, span := otel.Tracer(observability.TracerDeploy).Start(ctx, "deploy.http_wait")
 	defer span.End()
 
@@ -868,6 +925,10 @@ func (e *Engine) waitHTTPCheck(ctx context.Context, jobID, repo, targetName, ste
 	requestTimeout := secondsOrDefault(wait.RequestTimeoutSec, 10)
 
 	command := fmt.Sprintf("wait %s %s", method, wait.URL)
+	changedField := strings.TrimSpace(wait.ExpectJSONChanged)
+	if changedField != "" {
+		command += fmt.Sprintf(" until %s != %q", changedField, baseline)
+	}
 	span.SetAttributes(
 		attribute.String("job.id", jobID),
 		attribute.String("step.scope", targetName),
@@ -885,7 +946,7 @@ func (e *Engine) waitHTTPCheck(ctx context.Context, jobID, repo, targetName, ste
 
 	for {
 		attempts++
-		output, ok := e.checkHTTPWaitOnce(ctx, method, wait.URL, expectedStatus, wait.ExpectJSONBool, requestTimeout)
+		output, ok := e.checkHTTPWaitOnce(ctx, method, wait.URL, expectedStatus, wait.ExpectJSONBool, changedField, baseline, requestTimeout)
 		lastOutput = output
 		if ok {
 			finishedAt := time.Now().UTC()
@@ -931,7 +992,7 @@ func (e *Engine) waitHTTPCheck(ctx context.Context, jobID, repo, targetName, ste
 	return output, fmt.Errorf("%s on %s timed out after %s: command=%q output=%q", stepName, targetName, timeout, command, summarizeOutput(output, maxFailureOutputLength))
 }
 
-func (e *Engine) checkHTTPWaitOnce(ctx context.Context, method, url string, expectedStatus int, expectJSONBool string, requestTimeout time.Duration) (string, bool) {
+func (e *Engine) checkHTTPWaitOnce(ctx context.Context, method, url string, expectedStatus int, expectJSONBool, changedField, baseline string, requestTimeout time.Duration) (string, bool) {
 	reqCtx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 
@@ -955,7 +1016,7 @@ func (e *Engine) checkHTTPWaitOnce(ctx context.Context, method, url string, expe
 	if resp.StatusCode != expectedStatus {
 		return output, false
 	}
-	if strings.TrimSpace(expectJSONBool) == "" {
+	if strings.TrimSpace(expectJSONBool) == "" && changedField == "" {
 		return output, true
 	}
 
@@ -963,9 +1024,21 @@ func (e *Engine) checkHTTPWaitOnce(ctx context.Context, method, url string, expe
 	if err := json.Unmarshal([]byte(body), &payload); err != nil {
 		return output + "\njson error: " + err.Error(), false
 	}
-	value, ok := payload[expectJSONBool].(bool)
-	if !ok || !value {
-		return output, false
+	if strings.TrimSpace(expectJSONBool) != "" {
+		value, ok := payload[expectJSONBool].(bool)
+		if !ok || !value {
+			return output, false
+		}
+	}
+	if changedField != "" {
+		current := jsonFieldString(payload, changedField)
+		if current == "" {
+			return output + fmt.Sprintf("\n%s missing from response", changedField), false
+		}
+		if current == baseline {
+			return output + fmt.Sprintf("\n%s unchanged (%q): the pre-deploy instance is still answering", changedField, baseline), false
+		}
+		return output + fmt.Sprintf("\n%s changed from %q to %q", changedField, baseline, current), true
 	}
 	return output, true
 }

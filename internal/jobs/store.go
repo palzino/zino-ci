@@ -17,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 
+	"zino-ci/internal/buildinfo"
 	"zino-ci/internal/logger"
 	"zino-ci/internal/observability"
 )
@@ -667,6 +668,16 @@ func (s *PostgresStore) reclaimStaleJobs(ctx context.Context) error {
 	ctx, span := otel.Tracer(observability.TracerDB).Start(ctx, "db.reclaim_stale_jobs")
 	defer span.End()
 
+	verified, err := s.verifySelfRestartJobs(ctx)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		return err
+	}
+	span.SetAttributes(attribute.Int("job.reclaimed_self_restart_verified", verified))
+
+	// Legacy assumption for self-deploy jobs without a self-restart pending
+	// marker (e.g. run by a binary older than ZDX-58).
 	selfRes, err := s.db.ExecContext(ctx, `
 UPDATE jobs
 SET status = $1,
@@ -726,4 +737,66 @@ WHERE status IN ($3, $4)`,
 		)
 	}
 	return nil
+}
+
+// verifySelfRestartJobs settles interrupted jobs that recorded a self-restart
+// pending marker: this process is the replacement, so it verifies its own
+// identity against the marker and records the outcome (ZDX-58). Jobs without
+// the marker are left for the legacy reclamation statements.
+func (s *PostgresStore) verifySelfRestartJobs(ctx context.Context) (int, error) {
+	filter, err := json.Marshal([]map[string]string{{"name": SelfRestartPendingStep}})
+	if err != nil {
+		return 0, err
+	}
+	selfRestartPendingFilter := string(filter)
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id FROM jobs
+WHERE status IN ($1, $2)
+  AND steps @> $3::jsonb`,
+		string(StatusPlanned),
+		string(StatusRunning),
+		selfRestartPendingFilter,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("find self-restart jobs: %w", err)
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return 0, fmt.Errorf("scan self-restart job: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, fmt.Errorf("find self-restart jobs: %w", err)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("find self-restart jobs: %w", err)
+	}
+
+	build := buildinfo.Current()
+	self := ProcessIdentity{InstanceID: build.InstanceID, Revision: build.Revision}
+	verified := 0
+	for _, id := range ids {
+		job, err := s.Update(ctx, id, func(job *Job) error {
+			if job.Status != StatusPlanned && job.Status != StatusRunning {
+				return nil
+			}
+			VerifySelfRestart(job, self, time.Now().UTC())
+			return nil
+		})
+		if err != nil {
+			return verified, fmt.Errorf("verify self-restart job %s: %w", id, err)
+		}
+		verified++
+		logger.Log.InfoContext(ctx, "jobs_self_restart_verified",
+			"module", "jobs",
+			"job_id", id,
+			"status", string(job.Status),
+			"message", job.Message,
+		)
+	}
+	return verified, nil
 }
