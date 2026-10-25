@@ -12,10 +12,14 @@ import (
 
 func liveDatabaseURL(t *testing.T) string {
 	t.Helper()
-	if u := os.Getenv("ZINO_CI_TEST_DATABASE_URL"); u != "" {
-		return u
+	// No fallback: these tests create rows and run startup reclamation, which
+	// rewrites every running job in the table. Pointing them at a shared
+	// database by default once ran them against production (ZDX-58).
+	u := os.Getenv("ZINO_CI_TEST_DATABASE_URL")
+	if u == "" {
+		t.Skip("ZINO_CI_TEST_DATABASE_URL not set; use a throwaway database")
 	}
-	return "postgres://zinohub:password123!@192.168.0.33:5432/zino-ci?sslmode=false"
+	return u
 }
 
 func openLiveStore(t *testing.T) *PostgresStore {
