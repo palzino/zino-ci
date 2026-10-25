@@ -8,7 +8,7 @@ terraform {
   required_providers {
     grafana = {
       source  = "grafana/grafana"
-      version = ">= 2.19.0"
+      version = "~> 4.35.0"
     }
   }
 }
@@ -55,6 +55,8 @@ resource "grafana_folder" "zino_ci" {
 resource "grafana_dashboard" "zino_ci_overview" {
   provider = grafana.grafana
 
+  # Grafana 13 accepts a full schema-v2 envelope through this resource.
+  # Keep the address and root uid so the classic dashboard updates in place.
   folder = grafana_folder.zino_ci.id
   config_json = templatefile("${path.module}/dashboards/zino-ci-overview.json.tftpl", {
     prometheus_uid = var.prometheus_datasource_uid

@@ -3,9 +3,10 @@
 
 provider "registry.terraform.io/grafana/grafana" {
   version     = "4.35.0"
-  constraints = ">= 2.19.0"
+  constraints = "~> 4.35.0"
   hashes = [
     "h1:0aITxXieYwqtaLUCnAzMLU5q+a6/8vEjEXlOksLR4AU=",
+    "h1:DopqhCg2yI/FHXJ/Z+5ai49spKy07oITDkfuy016Yow=",
     "h1:I9P0M5S+XQ3b9xkB2o2KDnmzGv82X+AGR+WV5ATShvE=",
     "zh:09eb65d8eefa9d483551a05289a92f1ac8faaa7671c1350365d240f794ba1729",
     "zh:1a5ca45fd07ab9c170bf820f8058a0c0d2986f560741e68747b8dd6a54fa1f7d",

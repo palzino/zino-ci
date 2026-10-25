@@ -1,465 +1,1733 @@
 {
   "uid": "zino-ci-overview",
-  "title": "zino-ci deployments",
-  "tags": ["zino-ci", "deployments", "otel"],
-  "timezone": "browser",
-  "schemaVersion": 39,
-  "version": 1,
-  "refresh": "30s",
-  "time": {
-    "from": "now-6h",
-    "to": "now"
+  "apiVersion": "dashboard.grafana.app/v2",
+  "kind": "Dashboard",
+  "metadata": {
+    "name": "zino-ci-overview"
   },
-  "templating": {
-    "list": [
+  "spec": {
+    "title": "zino-ci deployments",
+    "description": "Deployment job events, performance and stop recovery. Job counts come from Loki; sparse deployment metrics remain visibly unknown. All repos includes unlabelled events.",
+    "tags": [
+      "zino-ci",
+      "deployments",
+      "otel"
+    ],
+    "cursorSync": "Crosshair",
+    "editable": true,
+    "preload": false,
+    "annotations": [],
+    "links": [
       {
-        "name": "repo",
-        "type": "query",
-        "datasource": {
-          "type": "prometheus",
-          "uid": "${prometheus_uid}"
-        },
-        "query": "label_values(zino_ci_jobs_completed_total, repo)",
-        "refresh": 2,
-        "includeAll": true,
-        "multi": true,
-        "current": {
-          "text": "All",
-          "value": "$__all"
+        "title": "Deployment jobs",
+        "type": "link",
+        "icon": "external link",
+        "tooltip": "Deployment jobs",
+        "url": "https://ci.palvir.dev",
+        "tags": [],
+        "asDropdown": false,
+        "targetBlank": true,
+        "includeVars": false,
+        "keepTime": false
+      },
+      {
+        "title": "Service APM",
+        "type": "link",
+        "icon": "external link",
+        "tooltip": "zino-ci HTTP metrics, logs and traces",
+        "url": "/d/obs-otel-apm?var-service=zino-ci",
+        "tags": [],
+        "asDropdown": false,
+        "targetBlank": true,
+        "includeVars": true,
+        "keepTime": true
+      },
+      {
+        "title": "Estate dashboards",
+        "type": "link",
+        "icon": "external link",
+        "tooltip": "Estate dashboards",
+        "url": "/dashboards",
+        "tags": [],
+        "asDropdown": false,
+        "targetBlank": true,
+        "includeVars": false,
+        "keepTime": false
+      },
+      {
+        "title": "Alert rules",
+        "type": "link",
+        "icon": "external link",
+        "tooltip": "Alert rules",
+        "url": "/alerting/list",
+        "tags": [],
+        "asDropdown": false,
+        "targetBlank": true,
+        "includeVars": false,
+        "keepTime": false
+      }
+    ],
+    "timeSettings": {
+      "timezone": "browser",
+      "from": "now-6h",
+      "to": "now",
+      "autoRefresh": "30s",
+      "autoRefreshIntervals": [
+        "30s",
+        "1m",
+        "5m",
+        "15m",
+        "1h"
+      ],
+      "hideTimepicker": false,
+      "fiscalYearStartMonth": 0
+    },
+    "variables": [
+      {
+        "kind": "QueryVariable",
+        "spec": {
+          "name": "environment",
+          "label": "Environment",
+          "description": "Deployment environment; All includes missing labels.",
+          "current": {
+            "text": "All",
+            "value": "$__all"
+          },
+          "hide": "dontHide",
+          "refresh": "onTimeRangeChanged",
+          "skipUrlSync": false,
+          "query": {
+            "kind": "DataQuery",
+            "group": "prometheus",
+            "version": "v0",
+            "datasource": {
+              "name": "${prometheus_uid}"
+            },
+            "spec": {
+              "query": "label_values(target_info{service_name=\"zino-ci\"}, deployment_environment_name)",
+              "refId": "VariableQuery-environment"
+            }
+          },
+          "regex": "",
+          "sort": "alphabeticalAsc",
+          "options": [],
+          "multi": true,
+          "includeAll": true,
+          "allValue": ".*",
+          "allowCustomValue": true
+        }
+      },
+      {
+        "kind": "QueryVariable",
+        "spec": {
+          "name": "repo",
+          "label": "Repository",
+          "description": "Repos observed in job/webhook metrics within the time range. You can enter a repo from log details if it has no retained metrics.",
+          "current": {
+            "text": "All",
+            "value": "$__all"
+          },
+          "hide": "dontHide",
+          "refresh": "onTimeRangeChanged",
+          "skipUrlSync": false,
+          "query": {
+            "kind": "DataQuery",
+            "group": "prometheus",
+            "version": "v0",
+            "datasource": {
+              "name": "${prometheus_uid}"
+            },
+            "spec": {
+              "query": "label_values({__name__=~\"zino_ci_jobs_started_total|zino_ci_jobs_completed_total|zino_ci_jobs_terminal_total|zino_ci_webhook_requests_total\",service_name=\"zino-ci\",deployment_environment_name=~\"$environment\"}, repo)",
+              "refId": "VariableQuery-repo"
+            }
+          },
+          "regex": "",
+          "sort": "alphabeticalAsc",
+          "options": [],
+          "multi": true,
+          "includeAll": true,
+          "allValue": ".*",
+          "allowCustomValue": true
         }
       }
-    ]
-  },
-  "panels": [
-    {
-      "id": 1,
-      "type": "stat",
-      "title": "Active jobs",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${prometheus_uid}"
-      },
-      "gridPos": {"h": 4, "w": 6, "x": 0, "y": 0},
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "sum(zino_ci_active_jobs)",
-          "instant": true
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {"color": "green", "value": null},
-              {"color": "orange", "value": 1}
-            ]
+    ],
+    "elements": {
+      "panel-1": {
+        "kind": "Panel",
+        "spec": {
+          "id": 1,
+          "title": "Active jobs \u00b7 all repos",
+          "description": "Current gauge for the selected environment, across all repositories. The gauge is registered lazily on the first deployment after restart; missing samples can mean no execution yet or missing deployment telemetry. It is not a health check.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "${prometheus_uid}"
+                      },
+                      "spec": {
+                        "expr": "sum(zino_ci_active_jobs{service_name=\"zino-ci\",deployment_environment_name=~\"$environment\"})",
+                        "instant": true,
+                        "queryType": "instant"
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "stat",
+            "version": "13.2.4",
+            "spec": {
+              "options": {
+                "reduceOptions": {
+                  "calcs": [
+                    "lastNotNull"
+                  ],
+                  "fields": "",
+                  "values": false
+                }
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "short",
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "green",
+                        "value": null
+                      },
+                      {
+                        "color": "orange",
+                        "value": 1
+                      }
+                    ]
+                  },
+                  "noValue": "No samples",
+                  "mappings": [
+                    {
+                      "type": "special",
+                      "options": {
+                        "match": "null",
+                        "result": {
+                          "text": "No samples",
+                          "color": "gray"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "overrides": []
+              }
+            }
           }
-        },
-        "overrides": []
-      },
-      "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}}
-    },
-    {
-      "id": 2,
-      "type": "stat",
-      "title": "Succeeded deployments",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${prometheus_uid}"
-      },
-      "gridPos": {"h": 4, "w": 6, "x": 6, "y": 0},
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "sum(increase(zino_ci_jobs_completed_total{status=\"succeeded\",repo=~\"$repo\"}[$__range]))",
-          "instant": true
         }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {"color": "green", "value": null}
-            ]
+      },
+      "panel-2": {
+        "kind": "Panel",
+        "spec": {
+          "id": 2,
+          "title": "Succeeded deployments \u00b7 events",
+          "description": "Exact matching job log events in the selected time range and environment/repo. Counts the first event on a new instance, which Prometheus increase() can miss. Empty means no matching retained logs, not proof of health. Query errors remain visible.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "loki",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "${loki_uid}"
+                      },
+                      "spec": {
+                        "expr": "sum(count_over_time({service_name=\"zino-ci\",deployment_environment_name=~\"$environment\"} |= \"deployment_job_succeeded\" | repo=~\"$${repo:regex}\" [$__range]))",
+                        "queryType": "instant"
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "stat",
+            "version": "13.2.4",
+            "spec": {
+              "options": {
+                "reduceOptions": {
+                  "calcs": [
+                    "lastNotNull"
+                  ],
+                  "fields": "",
+                  "values": false
+                }
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "short",
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "green",
+                        "value": null
+                      }
+                    ]
+                  },
+                  "noValue": "No matching events",
+                  "mappings": [
+                    {
+                      "type": "special",
+                      "options": {
+                        "match": "null",
+                        "result": {
+                          "text": "No matching events",
+                          "color": "gray"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "overrides": []
+              }
+            }
           }
-        },
-        "overrides": []
-      },
-      "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}}
-    },
-    {
-      "id": 3,
-      "type": "stat",
-      "title": "Failed deployments",
-      "datasource": {
-        "type": "loki",
-        "uid": "${loki_uid}"
-      },
-      "gridPos": {"h": 4, "w": 6, "x": 12, "y": 0},
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "sum(count_over_time({service_name=\"zino-ci\"} |= \"deployment_job_failed\" | repo=~\"$repo\" [$__range]))",
-          "queryType": "instant"
         }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {"color": "green", "value": null},
-              {"color": "red", "value": 1}
-            ]
+      },
+      "panel-3": {
+        "kind": "Panel",
+        "spec": {
+          "id": 3,
+          "title": "Failed deployments \u00b7 events",
+          "description": "Exact matching job log events in the selected time range and environment/repo. Counts the first event on a new instance, which Prometheus increase() can miss. Empty means no matching retained logs, not proof of health. Query errors remain visible.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "loki",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "${loki_uid}"
+                      },
+                      "spec": {
+                        "expr": "sum(count_over_time({service_name=\"zino-ci\",deployment_environment_name=~\"$environment\"} |= \"deployment_job_failed\" | repo=~\"$${repo:regex}\" [$__range]))",
+                        "queryType": "instant"
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "stat",
+            "version": "13.2.4",
+            "spec": {
+              "options": {
+                "reduceOptions": {
+                  "calcs": [
+                    "lastNotNull"
+                  ],
+                  "fields": "",
+                  "values": false
+                }
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "short",
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "green",
+                        "value": null
+                      },
+                      {
+                        "color": "red",
+                        "value": 1
+                      }
+                    ]
+                  },
+                  "noValue": "No matching events",
+                  "mappings": [
+                    {
+                      "type": "special",
+                      "options": {
+                        "match": "null",
+                        "result": {
+                          "text": "No matching events",
+                          "color": "gray"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "overrides": []
+              }
+            }
           }
-        },
-        "overrides": []
-      },
-      "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}}
-    },
-    {
-      "id": 4,
-      "type": "stat",
-      "title": "Success rate",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${prometheus_uid}"
-      },
-      "gridPos": {"h": 4, "w": 6, "x": 18, "y": 0},
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "100 * sum(increase(zino_ci_jobs_completed_total{status=\"succeeded\",repo=~\"$repo\"}[$__range])) / clamp_min(sum(increase(zino_ci_jobs_completed_total{status=~\"succeeded|failed\",repo=~\"$repo\"}[$__range])), 1)",
-          "instant": true
         }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percent",
-          "min": 0,
-          "max": 100,
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {"color": "red", "value": null},
-              {"color": "orange", "value": 95},
-              {"color": "green", "value": 99}
-            ]
+      },
+      "panel-4": {
+        "kind": "Panel",
+        "spec": {
+          "id": 4,
+          "title": "Success rate",
+          "description": "Succeeded / (succeeded + failed) matching job log events. No completed jobs leaves the ratio undefined. A window with only failed jobs correctly reports 0%. Rejected/no-op jobs are excluded.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "loki",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "${loki_uid}"
+                      },
+                      "spec": {
+                        "expr": "100 * ((sum(count_over_time({service_name=\"zino-ci\",deployment_environment_name=~\"$environment\"} |= \"deployment_job_succeeded\" | repo=~\"$${repo:regex}\" [$__range]))) or (0 * (sum(count_over_time({service_name=\"zino-ci\",deployment_environment_name=~\"$environment\"} |= \"deployment_job_failed\" | repo=~\"$${repo:regex}\" [$__range]))))) / (sum(count_over_time({service_name=\"zino-ci\",deployment_environment_name=~\"$environment\"} |~ \"^deployment_job_(succeeded|failed)$\" | repo=~\"$${repo:regex}\" [$__range])))",
+                        "queryType": "instant"
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "stat",
+            "version": "13.2.4",
+            "spec": {
+              "options": {
+                "reduceOptions": {
+                  "calcs": [
+                    "lastNotNull"
+                  ],
+                  "fields": "",
+                  "values": false
+                }
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "percent",
+                  "min": 0,
+                  "max": 100,
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "red",
+                        "value": null
+                      },
+                      {
+                        "color": "orange",
+                        "value": 95
+                      },
+                      {
+                        "color": "green",
+                        "value": 99
+                      }
+                    ]
+                  },
+                  "noValue": "No completed jobs",
+                  "mappings": [
+                    {
+                      "type": "special",
+                      "options": {
+                        "match": "null",
+                        "result": {
+                          "text": "No completed jobs",
+                          "color": "gray"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "overrides": []
+              }
+            }
           }
-        },
-        "overrides": []
-      },
-      "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}}
-    },
-    {
-      "id": 5,
-      "type": "timeseries",
-      "title": "Deployment completions",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${prometheus_uid}"
-      },
-      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 4},
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "sum by (status) (rate(zino_ci_jobs_completed_total{repo=~\"$repo\"}[5m]))",
-          "legendFormat": "{{status}}"
         }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "linear",
-            "lineWidth": 2,
-            "fillOpacity": 10,
-            "showPoints": "never"
+      },
+      "panel-5": {
+        "kind": "Panel",
+        "spec": {
+          "id": 5,
+          "title": "Deployment completion rate \u00b7 events",
+          "description": "Job log events per second over the automatic Loki interval. Empty intervals remain gaps; counts and success rate use the entire selected range.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "loki",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "${loki_uid}"
+                      },
+                      "spec": {
+                        "expr": "sum(rate({service_name=\"zino-ci\",deployment_environment_name=~\"$environment\"} |= \"deployment_job_succeeded\" | repo=~\"$${repo:regex}\" [$__auto]))",
+                        "queryType": "range",
+                        "legendFormat": "succeeded"
+                      }
+                    }
+                  }
+                },
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "B",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "loki",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "${loki_uid}"
+                      },
+                      "spec": {
+                        "expr": "sum(rate({service_name=\"zino-ci\",deployment_environment_name=~\"$environment\"} |= \"deployment_job_failed\" | repo=~\"$${repo:regex}\" [$__auto]))",
+                        "queryType": "range",
+                        "legendFormat": "failed"
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "timeseries",
+            "version": "13.2.4",
+            "spec": {
+              "options": {
+                "legend": {
+                  "displayMode": "table",
+                  "placement": "bottom"
+                }
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "ops",
+                  "custom": {
+                    "drawStyle": "bars",
+                    "lineInterpolation": "linear",
+                    "lineWidth": 1,
+                    "fillOpacity": 60,
+                    "showPoints": "never",
+                    "spanNulls": false
+                  },
+                  "noValue": "No samples"
+                },
+                "overrides": []
+              }
+            }
           }
-        },
-        "overrides": []
-      },
-      "options": {"legend": {"displayMode": "table", "placement": "bottom"}}
-    },
-    {
-      "id": 6,
-      "type": "timeseries",
-      "title": "Job duration p95",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${prometheus_uid}"
-      },
-      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 4},
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le, status) (rate(zino_ci_job_duration_seconds_bucket{repo=~\"$repo\"}[15m])))",
-          "legendFormat": "p95 {{status}}"
         }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "linear",
-            "lineWidth": 2,
-            "fillOpacity": 10,
-            "showPoints": "never"
+      },
+      "panel-6": {
+        "kind": "Panel",
+        "spec": {
+          "id": 6,
+          "title": "Job duration p95",
+          "description": "Prometheus histogram quantile in seconds over a 15-minute window. No observations produce no percentile. Deployment instruments are registered lazily after restart; inspect log events when metrics have no samples.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "${prometheus_uid}"
+                      },
+                      "spec": {
+                        "expr": "histogram_quantile(0.95, sum by (le, status) (rate(zino_ci_job_duration_seconds_bucket{service_name=\"zino-ci\",deployment_environment_name=~\"$environment\",repo=~\"$${repo:regex}\"}[15m])))",
+                        "legendFormat": "p95 {{status}}",
+                        "queryType": "range"
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "timeseries",
+            "version": "13.2.4",
+            "spec": {
+              "options": {
+                "legend": {
+                  "displayMode": "table",
+                  "placement": "bottom"
+                }
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "s",
+                  "custom": {
+                    "drawStyle": "line",
+                    "lineInterpolation": "linear",
+                    "lineWidth": 2,
+                    "fillOpacity": 10,
+                    "showPoints": "never",
+                    "spanNulls": false
+                  },
+                  "noValue": "No samples"
+                },
+                "overrides": []
+              }
+            }
           }
-        },
-        "overrides": []
-      },
-      "options": {"legend": {"displayMode": "table", "placement": "bottom"}}
-    },
-    {
-      "id": 13,
-      "type": "timeseries",
-      "title": "Service stop outcomes",
-      "description": "OpenRC stop recovery: outcome=recovered means first stop failed and restart-then-stop succeeded. Use a 60d range to count flake frequency.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${prometheus_uid}"
-      },
-      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 12},
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "sum by (service, outcome) (increase(zino_ci_service_stops_total{repo=~\"$repo\"}[$__rate_interval]))",
-          "legendFormat": "{{service}} {{outcome}}"
         }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "custom": {
-            "drawStyle": "bars",
-            "lineWidth": 1,
-            "fillOpacity": 60,
-            "showPoints": "never",
-            "stacking": {"mode": "normal", "group": "A"}
+      },
+      "panel-7": {
+        "kind": "Panel",
+        "spec": {
+          "id": 7,
+          "title": "Deployments by repo",
+          "description": "Exact job log event counts, respecting both environment and repo filters. Empty means no matching retained events.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "loki",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "${loki_uid}"
+                      },
+                      "spec": {
+                        "expr": "sum by (deployment) (count_over_time({service_name=\"zino-ci\",deployment_environment_name=~\"$environment\"} |= \"deployment_job_succeeded\" | repo=~\"$${repo:regex}\" | label_format deployment=\"{{.repo}} succeeded\" [$__range]))",
+                        "queryType": "instant",
+                        "legendFormat": "{{deployment}}"
+                      }
+                    }
+                  }
+                },
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "B",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "loki",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "${loki_uid}"
+                      },
+                      "spec": {
+                        "expr": "sum by (deployment) (count_over_time({service_name=\"zino-ci\",deployment_environment_name=~\"$environment\"} |= \"deployment_job_failed\" | repo=~\"$${repo:regex}\" | label_format deployment=\"{{.repo}} failed\" [$__range]))",
+                        "queryType": "instant",
+                        "legendFormat": "{{deployment}}"
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "bargauge",
+            "version": "13.2.4",
+            "spec": {
+              "options": {
+                "displayMode": "gradient",
+                "orientation": "horizontal",
+                "reduceOptions": {
+                  "values": true,
+                  "calcs": [
+                    "lastNotNull"
+                  ],
+                  "fields": ""
+                }
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "short",
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "blue",
+                        "value": null
+                      }
+                    ]
+                  },
+                  "noValue": "No matching events",
+                  "min": 0,
+                  "displayName": "$${__field.labels.deployment}"
+                },
+                "overrides": [
+                  {
+                    "matcher": {
+                      "id": "byFrameRefID",
+                      "options": "B"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "red"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
           }
-        },
-        "overrides": []
-      },
-      "options": {"legend": {"displayMode": "table", "placement": "bottom", "calcs": ["sum"]}}
-    },
-    {
-      "id": 14,
-      "type": "stat",
-      "title": "Stop recoveries in range",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${prometheus_uid}"
-      },
-      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 12},
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "sum(increase(zino_ci_service_stops_total{outcome=\"recovered\",repo=~\"$repo\"}[$__range])) or vector(0)",
-          "instant": true
         }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {"color": "green", "value": null},
-              {"color": "orange", "value": 1}
-            ]
+      },
+      "panel-8": {
+        "kind": "Panel",
+        "spec": {
+          "id": 8,
+          "title": "Step failures \u00b7 counter increase / 30m",
+          "description": "Rolling 30-minute Prometheus counter increase. May miss the first failed step on a new series; inspect deployment logs for exact failures. Missing samples are not zero.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "${prometheus_uid}"
+                      },
+                      "spec": {
+                        "expr": "sum by (scope, step) (increase(zino_ci_steps_completed_total{service_name=\"zino-ci\",deployment_environment_name=~\"$environment\",status=\"failed\",repo=~\"$${repo:regex}\"}[30m]))",
+                        "legendFormat": "{{scope}} / {{step}}",
+                        "queryType": "range"
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "timeseries",
+            "version": "13.2.4",
+            "spec": {
+              "options": {
+                "legend": {
+                  "displayMode": "table",
+                  "placement": "bottom"
+                }
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "short",
+                  "custom": {
+                    "drawStyle": "bars",
+                    "lineWidth": 1,
+                    "fillOpacity": 60,
+                    "showPoints": "never",
+                    "spanNulls": false
+                  },
+                  "noValue": "No samples"
+                },
+                "overrides": []
+              }
+            }
           }
-        },
-        "overrides": []
-      },
-      "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}}
-    },
-    {
-      "id": 7,
-      "type": "bargauge",
-      "title": "Deployments by repo",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${prometheus_uid}"
-      },
-      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 20},
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "sum by (repo, status) (increase(zino_ci_jobs_completed_total[$__range]))",
-          "instant": true,
-          "legendFormat": "{{repo}} {{status}}"
         }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {"color": "green", "value": null},
-              {"color": "red", "value": 1}
-            ]
+      },
+      "panel-9": {
+        "kind": "Panel",
+        "spec": {
+          "id": 9,
+          "title": "Target duration p95 by executor",
+          "description": "Prometheus histogram quantile in seconds over a 15-minute window. No observations produce no percentile. Deployment instruments are registered lazily after restart; inspect log events when metrics have no samples.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "${prometheus_uid}"
+                      },
+                      "spec": {
+                        "expr": "histogram_quantile(0.95, sum by (le, target, executor) (rate(zino_ci_target_duration_seconds_bucket{service_name=\"zino-ci\",deployment_environment_name=~\"$environment\",repo=~\"$${repo:regex}\"}[15m])))",
+                        "legendFormat": "p95 {{target}} ({{executor}})",
+                        "queryType": "range"
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "timeseries",
+            "version": "13.2.4",
+            "spec": {
+              "options": {
+                "legend": {
+                  "displayMode": "table",
+                  "placement": "bottom"
+                }
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "s",
+                  "custom": {
+                    "drawStyle": "line",
+                    "lineInterpolation": "linear",
+                    "lineWidth": 2,
+                    "fillOpacity": 10,
+                    "showPoints": "never",
+                    "spanNulls": false
+                  },
+                  "noValue": "No samples"
+                },
+                "overrides": []
+              }
+            }
           }
-        },
-        "overrides": []
-      },
-      "options": {"displayMode": "gradient", "orientation": "horizontal"}
-    },
-    {
-      "id": 8,
-      "type": "timeseries",
-      "title": "Step failures",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${prometheus_uid}"
-      },
-      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 20},
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "sum by (scope, step) (increase(zino_ci_steps_completed_total{status=\"failed\",repo=~\"$repo\"}[30m]))",
-          "legendFormat": "{{scope}} / {{step}}"
         }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "custom": {
-            "drawStyle": "bars",
-            "lineWidth": 1,
-            "fillOpacity": 60,
-            "showPoints": "never"
+      },
+      "panel-10": {
+        "kind": "Panel",
+        "spec": {
+          "id": 10,
+          "title": "Webhook results",
+          "description": "Webhook requests per second, filtered by environment and repo. All also includes requests with no repo metadata. Rejections are distinct from executed deployment failures.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "${prometheus_uid}"
+                      },
+                      "spec": {
+                        "expr": "sum by (result) (rate(zino_ci_webhook_requests_total{service_name=\"zino-ci\",deployment_environment_name=~\"$environment\",repo=~\"$${repo:regex}\"}[5m]))",
+                        "legendFormat": "{{result}}",
+                        "queryType": "range"
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "timeseries",
+            "version": "13.2.4",
+            "spec": {
+              "options": {
+                "legend": {
+                  "displayMode": "table",
+                  "placement": "bottom"
+                }
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "ops",
+                  "custom": {
+                    "drawStyle": "line",
+                    "lineInterpolation": "linear",
+                    "lineWidth": 2,
+                    "fillOpacity": 10,
+                    "showPoints": "never",
+                    "spanNulls": false
+                  },
+                  "noValue": "No samples"
+                },
+                "overrides": []
+              }
+            }
           }
-        },
-        "overrides": []
-      },
-      "options": {"legend": {"displayMode": "table", "placement": "bottom"}}
-    },
-    {
-      "id": 9,
-      "type": "timeseries",
-      "title": "Target duration p95 by executor",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${prometheus_uid}"
-      },
-      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 28},
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le, target, executor) (rate(zino_ci_target_duration_seconds_bucket{repo=~\"$repo\"}[15m])))",
-          "legendFormat": "p95 {{target}} ({{executor}})"
         }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "linear",
-            "lineWidth": 2,
-            "fillOpacity": 10,
-            "showPoints": "never"
+      },
+      "panel-11": {
+        "kind": "Panel",
+        "spec": {
+          "id": 11,
+          "title": "Deploy lock wait p95 \u00b7 all repos",
+          "description": "Prometheus histogram quantile in seconds over a 15-minute window. No observations produce no percentile. Deployment instruments are registered lazily after restart; inspect log events when metrics have no samples. Lock metrics have no repo label; this panel always covers all repos in the selected environment.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "${prometheus_uid}"
+                      },
+                      "spec": {
+                        "expr": "histogram_quantile(0.95, sum by (le, lock_type, name) (rate(zino_ci_deploy_lock_wait_seconds_bucket{service_name=\"zino-ci\",deployment_environment_name=~\"$environment\"}[15m])))",
+                        "legendFormat": "p95 {{lock_type}}/{{name}}",
+                        "queryType": "range"
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "timeseries",
+            "version": "13.2.4",
+            "spec": {
+              "options": {
+                "legend": {
+                  "displayMode": "table",
+                  "placement": "bottom"
+                }
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "s",
+                  "custom": {
+                    "drawStyle": "line",
+                    "lineInterpolation": "linear",
+                    "lineWidth": 2,
+                    "fillOpacity": 10,
+                    "showPoints": "never",
+                    "spanNulls": false
+                  },
+                  "noValue": "No samples"
+                },
+                "overrides": []
+              }
+            }
           }
-        },
-        "overrides": []
-      },
-      "options": {"legend": {"displayMode": "table", "placement": "bottom"}}
-    },
-    {
-      "id": 10,
-      "type": "timeseries",
-      "title": "Webhook results",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${prometheus_uid}"
-      },
-      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 36},
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "sum by (result) (rate(zino_ci_webhook_requests_total[5m]))",
-          "legendFormat": "{{result}}"
         }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "linear",
-            "lineWidth": 2,
-            "fillOpacity": 10,
-            "showPoints": "never"
+      },
+      "panel-12": {
+        "kind": "Panel",
+        "spec": {
+          "id": 12,
+          "title": "Deployment failures, recoveries & rejections",
+          "description": "Repo-scoped deployment/rejection events; expand log details for repo, job_id, error and trace_id. Authentication errors and panics are on the service-wide log panel, including when no repo is known.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "loki",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "${loki_uid}"
+                      },
+                      "spec": {
+                        "expr": "{service_name=\"zino-ci\",deployment_environment_name=~\"$environment\"} |~ \"deployment_step_failed|deployment_job_failed|deployment_service_stop_recovery|deployment_service_stop_recovered|deployment_service_stop_recovery_failed|webhook_rejected\" | repo=~\"$${repo:regex}\"",
+                        "queryType": "range"
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "logs",
+            "version": "13.2.4",
+            "spec": {
+              "options": {
+                "showTime": true,
+                "showLabels": false,
+                "wrapLogMessage": true,
+                "enableLogDetails": true,
+                "sortOrder": "Descending",
+                "dedupStrategy": "none"
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "noValue": "No samples"
+                },
+                "overrides": []
+              }
+            }
           }
-        },
-        "overrides": []
-      },
-      "options": {"legend": {"displayMode": "table", "placement": "bottom"}}
-    },
-    {
-      "id": 11,
-      "type": "timeseries",
-      "title": "Deploy lock wait p95",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${prometheus_uid}"
-      },
-      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 36},
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le, lock_type, name) (rate(zino_ci_deploy_lock_wait_seconds_bucket[15m])))",
-          "legendFormat": "p95 {{lock_type}}/{{name}}"
         }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "linear",
-            "lineWidth": 2,
-            "fillOpacity": 10,
-            "showPoints": "never"
+      },
+      "panel-13": {
+        "kind": "Panel",
+        "spec": {
+          "id": 13,
+          "title": "Service stop outcomes",
+          "description": "OpenRC stop outcomes: recovered means restart-then-stop succeeded after the first stop failed. Rolling counter increases can miss the first event; use logs for exact recovery events. Never sum overlapping rolling windows as an event total.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "${prometheus_uid}"
+                      },
+                      "spec": {
+                        "expr": "sum by (service, outcome) (increase(zino_ci_service_stops_total{service_name=\"zino-ci\",deployment_environment_name=~\"$environment\",repo=~\"$${repo:regex}\"}[$__rate_interval]))",
+                        "legendFormat": "{{service}} {{outcome}}",
+                        "queryType": "range"
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "timeseries",
+            "version": "13.2.4",
+            "spec": {
+              "options": {
+                "legend": {
+                  "displayMode": "table",
+                  "placement": "bottom"
+                }
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "short",
+                  "custom": {
+                    "drawStyle": "bars",
+                    "lineWidth": 1,
+                    "fillOpacity": 60,
+                    "showPoints": "never",
+                    "stacking": {
+                      "mode": "normal",
+                      "group": "A"
+                    },
+                    "spanNulls": false
+                  },
+                  "noValue": "No samples"
+                },
+                "overrides": []
+              }
+            }
           }
-        },
-        "overrides": []
-      },
-      "options": {"legend": {"displayMode": "table", "placement": "bottom"}}
-    },
-    {
-      "id": 12,
-      "type": "logs",
-      "title": "Recent deployment failures",
-      "datasource": {
-        "type": "loki",
-        "uid": "${loki_uid}"
-      },
-      "gridPos": {"h": 10, "w": 24, "x": 0, "y": 44},
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "{service_name=\"zino-ci\"} | repo=~\"$repo\" |~ \"deployment_step_failed|deployment_job_failed|deployment_service_stop_recovery|deployment_service_stop_recovered|deployment_service_stop_recovery_failed|webhook_rejected|webhook_auth_failed|panic\""
         }
-      ],
-      "options": {
-        "showTime": true,
-        "showLabels": false,
-        "wrapLogMessage": true,
-        "enableLogDetails": true,
-        "sortOrder": "Descending",
-        "dedupStrategy": "none"
+      },
+      "panel-14": {
+        "kind": "Panel",
+        "spec": {
+          "id": 14,
+          "title": "Stop recoveries \u00b7 counter increase",
+          "description": "Prometheus recovered-stop increase over the selected range. Missing series stays No samples; a new counter can miss its first event. Inspect recovery logs before concluding there were no recoveries.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "${prometheus_uid}"
+                      },
+                      "spec": {
+                        "expr": "sum(increase(zino_ci_service_stops_total{service_name=\"zino-ci\",deployment_environment_name=~\"$environment\",outcome=\"recovered\",repo=~\"$${repo:regex}\"}[$__range]))",
+                        "instant": true,
+                        "queryType": "instant"
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "stat",
+            "version": "13.2.4",
+            "spec": {
+              "options": {
+                "reduceOptions": {
+                  "calcs": [
+                    "lastNotNull"
+                  ],
+                  "fields": "",
+                  "values": false
+                }
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "short",
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "green",
+                        "value": null
+                      },
+                      {
+                        "color": "orange",
+                        "value": 1
+                      }
+                    ]
+                  },
+                  "noValue": "No samples",
+                  "mappings": [
+                    {
+                      "type": "special",
+                      "options": {
+                        "match": "null",
+                        "result": {
+                          "text": "No samples",
+                          "color": "gray"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "overrides": []
+              }
+            }
+          }
+        }
+      },
+      "panel-15": {
+        "kind": "Panel",
+        "spec": {
+          "id": 15,
+          "title": "Reading this dashboard",
+          "description": "",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "text",
+            "version": "13.2.4",
+            "spec": {
+              "options": {
+                "mode": "markdown",
+                "content": "**Repository and environment apply across job events and metrics.** Active jobs, lock wait and service-wide errors cover all repos.\n\n**No samples is not healthy zero.** Deployment metrics initialize on first execution after a restart; an idle new process may expose HTTP/DB metrics before job metrics. Missing job telemetry can also indicate an export problem. Use the metric age, log events and job UI together.\n\n**Job counts and success rate use Loki events**, so a first failure on a new process is counted. No matching events means no retained matching logs, not proof of health. Prometheus counter increases remain estimates; sparse percentile charts need observations."
+              },
+              "fieldConfig": {
+                "defaults": {},
+                "overrides": []
+              }
+            }
+          }
+        }
+      },
+      "panel-16": {
+        "kind": "Panel",
+        "spec": {
+          "id": 16,
+          "title": "Deployment metric age \u00b7 all repos",
+          "description": "Age of the newest active-jobs metric sample, searched over 24h at one-minute resolution. Global to the selected environment (All uses the freshest environment). Stale does not prove a service outage: job metrics initialize lazily after restart. No sample in 24h remains unknown.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "${prometheus_uid}"
+                      },
+                      "spec": {
+                        "expr": "time() - max(max_over_time(timestamp(zino_ci_active_jobs{service_name=\"zino-ci\",deployment_environment_name=~\"$environment\"})[24h:1m]))",
+                        "instant": true,
+                        "queryType": "instant"
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "stat",
+            "version": "13.2.4",
+            "spec": {
+              "options": {
+                "reduceOptions": {
+                  "calcs": [
+                    "lastNotNull"
+                  ],
+                  "fields": "",
+                  "values": false
+                }
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "s",
+                  "noValue": "No samples in 24h",
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "blue",
+                        "value": null
+                      },
+                      {
+                        "color": "orange",
+                        "value": 180
+                      },
+                      {
+                        "color": "red",
+                        "value": 300
+                      }
+                    ]
+                  },
+                  "mappings": [
+                    {
+                      "type": "special",
+                      "options": {
+                        "match": "null",
+                        "result": {
+                          "text": "No samples in 24h",
+                          "color": "gray"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "overrides": []
+              }
+            }
+          }
+        }
+      },
+      "panel-17": {
+        "kind": "Panel",
+        "spec": {
+          "id": 17,
+          "title": "Service-wide authentication errors & panics \u00b7 all repos",
+          "description": "Environment filter only. Authentication failures and panics may have no repo metadata; always visible independently of the repo selector.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "loki",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "${loki_uid}"
+                      },
+                      "spec": {
+                        "expr": "{service_name=\"zino-ci\",deployment_environment_name=~\"$environment\"} |~ \"webhook_auth_failed|panic\"",
+                        "queryType": "range"
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "logs",
+            "version": "13.2.4",
+            "spec": {
+              "options": {
+                "showTime": true,
+                "showLabels": false,
+                "wrapLogMessage": true,
+                "enableLogDetails": true,
+                "sortOrder": "Descending",
+                "dedupStrategy": "none"
+              },
+              "fieldConfig": {
+                "defaults": {},
+                "overrides": []
+              }
+            }
+          }
+        }
+      }
+    },
+    "layout": {
+      "kind": "TabsLayout",
+      "spec": {
+        "tabs": [
+          {
+            "kind": "TabsLayoutTab",
+            "spec": {
+              "title": "Overview",
+              "layout": {
+                "kind": "RowsLayout",
+                "spec": {
+                  "rows": [
+                    {
+                      "kind": "RowsLayoutRow",
+                      "spec": {
+                        "title": "",
+                        "collapse": false,
+                        "hideHeader": true,
+                        "layout": {
+                          "kind": "AutoGridLayout",
+                          "spec": {
+                            "maxColumnCount": 4,
+                            "columnWidthMode": "custom",
+                            "rowHeightMode": "short",
+                            "fillScreen": false,
+                            "items": [
+                              {
+                                "kind": "AutoGridLayoutItem",
+                                "spec": {
+                                  "element": {
+                                    "kind": "ElementReference",
+                                    "name": "panel-1"
+                                  }
+                                }
+                              },
+                              {
+                                "kind": "AutoGridLayoutItem",
+                                "spec": {
+                                  "element": {
+                                    "kind": "ElementReference",
+                                    "name": "panel-2"
+                                  }
+                                }
+                              },
+                              {
+                                "kind": "AutoGridLayoutItem",
+                                "spec": {
+                                  "element": {
+                                    "kind": "ElementReference",
+                                    "name": "panel-3"
+                                  }
+                                }
+                              },
+                              {
+                                "kind": "AutoGridLayoutItem",
+                                "spec": {
+                                  "element": {
+                                    "kind": "ElementReference",
+                                    "name": "panel-4"
+                                  }
+                                }
+                              }
+                            ],
+                            "columnWidth": 250
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "kind": "RowsLayoutRow",
+                      "spec": {
+                        "title": "",
+                        "collapse": false,
+                        "hideHeader": true,
+                        "layout": {
+                          "kind": "AutoGridLayout",
+                          "spec": {
+                            "maxColumnCount": 2,
+                            "columnWidthMode": "standard",
+                            "rowHeightMode": "standard",
+                            "fillScreen": false,
+                            "items": [
+                              {
+                                "kind": "AutoGridLayoutItem",
+                                "spec": {
+                                  "element": {
+                                    "kind": "ElementReference",
+                                    "name": "panel-16"
+                                  }
+                                }
+                              },
+                              {
+                                "kind": "AutoGridLayoutItem",
+                                "spec": {
+                                  "element": {
+                                    "kind": "ElementReference",
+                                    "name": "panel-15"
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "kind": "RowsLayoutRow",
+                      "spec": {
+                        "title": "",
+                        "collapse": false,
+                        "hideHeader": true,
+                        "layout": {
+                          "kind": "AutoGridLayout",
+                          "spec": {
+                            "maxColumnCount": 2,
+                            "columnWidthMode": "standard",
+                            "rowHeightMode": "standard",
+                            "fillScreen": false,
+                            "items": [
+                              {
+                                "kind": "AutoGridLayoutItem",
+                                "spec": {
+                                  "element": {
+                                    "kind": "ElementReference",
+                                    "name": "panel-5"
+                                  }
+                                }
+                              },
+                              {
+                                "kind": "AutoGridLayoutItem",
+                                "spec": {
+                                  "element": {
+                                    "kind": "ElementReference",
+                                    "name": "panel-7"
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "kind": "TabsLayoutTab",
+            "spec": {
+              "title": "Performance",
+              "layout": {
+                "kind": "AutoGridLayout",
+                "spec": {
+                  "maxColumnCount": 2,
+                  "columnWidthMode": "standard",
+                  "rowHeightMode": "standard",
+                  "fillScreen": false,
+                  "items": [
+                    {
+                      "kind": "AutoGridLayoutItem",
+                      "spec": {
+                        "element": {
+                          "kind": "ElementReference",
+                          "name": "panel-6"
+                        }
+                      }
+                    },
+                    {
+                      "kind": "AutoGridLayoutItem",
+                      "spec": {
+                        "element": {
+                          "kind": "ElementReference",
+                          "name": "panel-9"
+                        }
+                      }
+                    },
+                    {
+                      "kind": "AutoGridLayoutItem",
+                      "spec": {
+                        "element": {
+                          "kind": "ElementReference",
+                          "name": "panel-8"
+                        }
+                      }
+                    },
+                    {
+                      "kind": "AutoGridLayoutItem",
+                      "spec": {
+                        "element": {
+                          "kind": "ElementReference",
+                          "name": "panel-11"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "kind": "TabsLayoutTab",
+            "spec": {
+              "title": "Stop recovery",
+              "layout": {
+                "kind": "AutoGridLayout",
+                "spec": {
+                  "maxColumnCount": 2,
+                  "columnWidthMode": "standard",
+                  "rowHeightMode": "standard",
+                  "fillScreen": false,
+                  "items": [
+                    {
+                      "kind": "AutoGridLayoutItem",
+                      "spec": {
+                        "element": {
+                          "kind": "ElementReference",
+                          "name": "panel-13"
+                        }
+                      }
+                    },
+                    {
+                      "kind": "AutoGridLayoutItem",
+                      "spec": {
+                        "element": {
+                          "kind": "ElementReference",
+                          "name": "panel-14"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "kind": "TabsLayoutTab",
+            "spec": {
+              "title": "Logs & webhooks",
+              "layout": {
+                "kind": "RowsLayout",
+                "spec": {
+                  "rows": [
+                    {
+                      "kind": "RowsLayoutRow",
+                      "spec": {
+                        "title": "",
+                        "collapse": false,
+                        "hideHeader": true,
+                        "layout": {
+                          "kind": "AutoGridLayout",
+                          "spec": {
+                            "maxColumnCount": 1,
+                            "columnWidthMode": "standard",
+                            "rowHeightMode": "standard",
+                            "fillScreen": false,
+                            "items": [
+                              {
+                                "kind": "AutoGridLayoutItem",
+                                "spec": {
+                                  "element": {
+                                    "kind": "ElementReference",
+                                    "name": "panel-10"
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "kind": "RowsLayoutRow",
+                      "spec": {
+                        "title": "",
+                        "collapse": false,
+                        "hideHeader": true,
+                        "layout": {
+                          "kind": "AutoGridLayout",
+                          "spec": {
+                            "maxColumnCount": 1,
+                            "columnWidthMode": "standard",
+                            "rowHeightMode": "tall",
+                            "fillScreen": false,
+                            "items": [
+                              {
+                                "kind": "AutoGridLayoutItem",
+                                "spec": {
+                                  "element": {
+                                    "kind": "ElementReference",
+                                    "name": "panel-12"
+                                  }
+                                }
+                              },
+                              {
+                                "kind": "AutoGridLayoutItem",
+                                "spec": {
+                                  "element": {
+                                    "kind": "ElementReference",
+                                    "name": "panel-17"
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        ]
       }
     }
-  ]
+  }
 }
