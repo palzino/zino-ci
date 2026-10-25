@@ -1,3 +1,4 @@
+// Copied from zinohub/internal/observability @ dbdf16fcdbc31f2db4dc1c2be735a1706bd70aba. Port changes upstream and copy; do not edit in place.
 package observability
 
 import (

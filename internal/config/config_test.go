@@ -230,3 +230,57 @@ targets:
 		t.Fatalf("unexpected default sync_mode %q", got)
 	}
 }
+
+// TestNormalizeOTLPEndpoint accepts host:port or a full URL and returns
+// host:port; exporters append their own /v1/<signal> path.
+func TestNormalizeOTLPEndpoint(t *testing.T) {
+	tests := []struct {
+		in   string
+		want string
+	}{
+		{"http://192.168.0.243:4319", "192.168.0.243:4319"},
+		{"https://collector:4318", "collector:4318"},
+		{"https://collector:4318/v1/traces", "collector:4318"},
+		{"http://collector:4319/", "collector:4319"},
+		{"192.168.0.243:4319", "192.168.0.243:4319"},
+		{"", ""},
+	}
+
+	for _, tc := range tests {
+		if got := normalizeOTLPEndpoint(tc.in); got != tc.want {
+			t.Fatalf("normalizeOTLPEndpoint(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestCollectorEndpoint(t *testing.T) {
+	tests := []struct {
+		name         string
+		otlpEndpoint string // OTEL_EXPORTER_OTLP_ENDPOINT
+		legacyEnv    string // OTEL_COLLECTOR_ENDPOINT
+		yamlHost     string
+		yamlPort     string
+		want         string
+	}{
+		{"spec env wins", "http://collector:4319", "http://other:9999", "yamlhost", "1234", "collector:4319"},
+		{"legacy env alias", "", "https://collector:4318", "yamlhost", "1234", "collector:4318"},
+		{"env path suffix dropped", "http://collector:4319/v1/traces/", "", "", "", "collector:4319"},
+		{"bare host:port env", "192.168.0.243:4319", "", "", "", "192.168.0.243:4319"},
+		{"yaml host default port", "", "", "192.168.0.243", "", "192.168.0.243:4319"},
+		{"yaml host and port", "", "", "collector", "4320", "collector:4320"},
+		{"empty disables", "", "", "", "", ""},
+		{"port without host disables", "", "", "", "4319", ""},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", tc.otlpEndpoint)
+			t.Setenv("OTEL_COLLECTOR_ENDPOINT", tc.legacyEnv)
+
+			obs := ObservabilityConfig{OTelCollectorHost: tc.yamlHost, OTelCollectorPort: tc.yamlPort}
+			if got := obs.CollectorEndpoint(); got != tc.want {
+				t.Fatalf("CollectorEndpoint() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
