@@ -532,6 +532,28 @@ targets:
       - go build -o zino-ctl ./cmd/zino-ctl
     deploy_steps:
       - sudo install -m 0755 zino-server zino-ctl /usr/local/bin/
+      # Activate direct downloads on production without replacing operator settings.
+      - |
+        set -eu
+        config_tmp="$(mktemp)"
+        trap 'rm -- "$config_tmp"' EXIT
+        python3 - "$config_tmp" <<'PYCONFIG'
+        import pathlib
+        import sys
+        import yaml
+
+        text = pathlib.Path("/etc/zino-downloader/config.yaml").read_text()
+        config = yaml.safe_load(text)
+        if not isinstance(config, dict):
+            raise SystemExit("downloader config must be a YAML mapping")
+        if "direct" not in config:
+            text += "\ndirect:\n  state_dir: /var/lib/zino-downloader/direct\n  zinohub_base_url: http://192.168.0.33:7042\n"
+            yaml.safe_load(text)
+            pathlib.Path(sys.argv[1]).write_text(text)
+        PYCONFIG
+        if [ -s "$config_tmp" ]; then
+          sudo install -m 0644 "$config_tmp" /etc/zino-downloader/config.yaml
+        fi
     service_control:
       stop: sudo systemctl stop zino-server.service
       start: sudo systemctl start zino-server.service
