@@ -1,5 +1,10 @@
 # Implementation Plan
 
+> **Historical document.** The `x-downloader-api` target (OpenRC service
+> `download-api-go`) shown below was retired in ZDX-53 (2026-10-25): the service
+> was replaced by the direct-download agent inside zino-server and is no longer
+> in `config.yml`. References to it here are kept as the original v1 design.
+
 ## Goal
 
 Build a secure deployment dispatcher for known services.

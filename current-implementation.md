@@ -243,7 +243,6 @@ As of today, the config models:
 
 - `marketplays`
 - `zinohub`
-- `x-downloader-api`
 - `broker-api`
 - `completed-download-script`
 - `nginx-reload`
@@ -266,7 +265,7 @@ As of today, the config models:
 ### ZinoHub
 
 - One logical repo with two host-local checkouts
-- Alpine checkout: `zinohub`, `x-downloader-api`
+- Alpine checkout: `zinohub` (the legacy `x-downloader-api` / `download-api-go` target was retired in ZDX-53; direct downloads now run inside zino-server)
 - Ubuntu checkout: `broker-api`, `completed-download-script`
 - Docs named `deployment-procecdure.md` and `deployment-procedure.md` are ignored for these deploy targets
 - `main` and `pgsql` are currently allowed refs

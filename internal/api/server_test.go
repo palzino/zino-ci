@@ -89,7 +89,7 @@ func TestWebhookCreatesPlannedJob(t *testing.T) {
 		},
 		"commits": []map[string]any{
 			{
-				"modified": []string{"stack/downloading/x-downloader-api/main.go"},
+				"modified": []string{"zinohub/main.go"},
 			},
 		},
 	}
@@ -122,7 +122,7 @@ func TestWebhookCreatesPlannedJob(t *testing.T) {
 		t.Fatalf("unexpected status %q", items[0].Status)
 	}
 
-	if len(items[0].Targets) != 1 || items[0].Targets[0] != "x-downloader-api" {
+	if len(items[0].Targets) != 1 || items[0].Targets[0] != "zinohub" {
 		t.Fatalf("unexpected targets %#v", items[0].Targets)
 	}
 }

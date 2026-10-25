@@ -22,15 +22,92 @@ func TestPlanGiteaPushMatchesScopedTargets(t *testing.T) {
 			Name: "ZinoHub",
 		},
 		Commits: []GiteaCommit{
-			{Modified: []string{"stack/downloading/x-downloader-api/main.go"}},
+			{Modified: []string{"zinohub/main.go"}},
 		},
 	})
 	if err != nil {
 		t.Fatalf("PlanGiteaPush() error = %v", err)
 	}
 
-	if len(plan.Targets) != 1 || plan.Targets[0] != "x-downloader-api" {
+	if len(plan.Targets) != 1 || plan.Targets[0] != "zinohub" {
 		t.Fatalf("unexpected targets: %#v", plan.Targets)
+	}
+}
+
+// ZDX-53: the legacy x-downloader-api (OpenRC service download-api-go) was
+// replaced by the direct-download agent inside zino-server. A push that only
+// touches its old source tree must never plan, build, stop or restart it, and
+// must not disturb routing of the live ZinoHub, broker and downloader targets.
+func TestPlanGiteaPushRetiredXDownloaderAPISelectsNothing(t *testing.T) {
+	cfg, err := config.Load(filepath.Join("..", "..", "config.yml"))
+	if err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+
+	for name, target := range cfg.Targets {
+		if name == "x-downloader-api" || target.Service == "download-api-go" {
+			t.Errorf("retired x-downloader-api target is configured again: %q (service %q)", name, target.Service)
+		}
+	}
+	for name, group := range cfg.RolloutGroups {
+		for _, target := range group.Targets {
+			if target == "x-downloader-api" {
+				t.Errorf("rollout group %q still lists retired target x-downloader-api", name)
+			}
+		}
+	}
+
+	cases := []struct {
+		name     string
+		repo     string
+		modified []string
+		want     []string
+	}{
+		{
+			name:     "legacy-only change selects nothing",
+			repo:     "ZinoHub",
+			modified: []string{"stack/downloading/x-downloader-api/main.go"},
+			want:     nil,
+		},
+		{
+			name:     "legacy plus zinohub change selects only zinohub",
+			repo:     "ZinoHub",
+			modified: []string{"stack/downloading/x-downloader-api/main.go", "zinohub/main.go"},
+			want:     []string{"zinohub"},
+		},
+		{
+			name:     "broker change still selects broker-api",
+			repo:     "ZinoHub",
+			modified: []string{"stack/downloading/download-webhook-api/main.go"},
+			want:     []string{"broker-api"},
+		},
+		{
+			name:     "downloader change still selects zino-server release",
+			repo:     "zino-downloader",
+			modified: []string{"internal/directdownload/agent.go"},
+			want:     []string{"main-release"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			plan, err := PlanGiteaPush(cfg, GiteaPushPayload{
+				Ref:        "refs/heads/main-release",
+				Repository: GiteaRepository{Name: tc.repo},
+				Commits:    []GiteaCommit{{Modified: tc.modified}},
+			})
+			if err != nil {
+				t.Fatalf("PlanGiteaPush() error = %v", err)
+			}
+			if len(plan.Targets) != len(tc.want) {
+				t.Fatalf("targets = %#v, want %#v", plan.Targets, tc.want)
+			}
+			for i := range tc.want {
+				if plan.Targets[i] != tc.want[i] {
+					t.Fatalf("targets = %#v, want %#v", plan.Targets, tc.want)
+				}
+			}
+		})
 	}
 }
 
@@ -70,7 +147,7 @@ func TestPlanGiteaPushIgnoresMarkdownUpdatesAndMoves(t *testing.T) {
 	}{
 		{
 			name:   "modified nested markdown",
-			commit: GiteaCommit{Modified: []string{"stack/downloading/x-downloader-api/deployment-procecdure.md"}},
+			commit: GiteaCommit{Modified: []string{"stack/downloading/download-webhook-api/deployment-procedure.md"}},
 		},
 		{
 			name:   "modified deep zinohub markdown",
