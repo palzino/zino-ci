@@ -126,12 +126,68 @@ OpenRC environment file requires a service restart so the new process inherits
 it. `poll_refs` must be explicit allowed branch names; wildcards are not
 expanded or polled automatically.
 
-`zino-ci-config` reloads config-only changes. `zino-ci` builds watched code and
-runs `script/deploy-self.sh`, which swaps `temp` into `main` and schedules a
-restart after two seconds. Existing startup reclamation marks interrupted
-self-deploy jobs succeeded and other interrupted jobs failed. Inspect health
-and the actual binary after a restart; reclamation is an assumption, not a
-post-restart deployment verification.
+`zino-ci-config` reloads config-only changes through
+`script/reload-config.sh`. `zino-ci` builds watched code and runs
+`script/deploy-self.sh`, which swaps `temp` into `main` and schedules a
+restart after two seconds.
+
+### Self-restart and config reload in one job (ZDX-58)
+
+The deployment job runs **inside the process being replaced**. On SIGTERM,
+`cmd/server/main.go` stops polling and shuts down HTTP but does not wait for
+in-flight jobs, so nothing scheduled after the restart point runs in the old
+process, and nothing in the old process can observe its replacement (OpenRC
+starts the new process only after the old one exits). Production job
+`1792959816-02f601fa` showed both failure modes: the health wait passed against
+the old process (`uptime_seconds=24816`), then the config reload hit the
+restart and failed with curl exit 7.
+
+The contract is expressed in `config.yml` and enforced by validation:
+
+- `self_restart: true` (target `zino-ci`): the engine runs this target after
+  every other target in the job, and its checkout after every other checkout.
+  Each of its `post_wait_http` checks must set `expect_json_changed`
+  (`instance_id`). The engine reads the field before deploying and accepts the
+  check only when a **different** value answers, so the old process can never
+  satisfy it. In practice the old process is stopped while waiting; if the
+  restart never happens, the wait times out after `timeout_seconds` and the job
+  fails with `instance_id unchanged`.
+- `satisfied_by_self_restart: true` (target `zino-ci-config`): when the restart
+  target in the same job has built successfully and is about to deploy, the
+  reload is recorded as a `skipped: satisfied by self-restart` step and a
+  `skipped` target result instead of running. The restarted process loads the
+  new config. If the restart target fails before that point (for example, the
+  build fails), the reload runs normally afterwards. A config-only push reloads
+  through the API exactly as before.
+- Immediately before the deploy step, the engine records a
+  `self-restart pending` step containing the checkout commit it built
+  (`git rev-parse HEAD`) and the old `instance_id`.
+
+On startup, `reclaimStaleJobs` lets the replacement process settle any job
+still `running` with a `self-restart pending` step. It appends a
+`self-restart verification` step and marks the job **succeeded** when its own
+build revision (`vcs.revision`, embedded by `go build`) matches the built commit.
+It marks the job **failed** on a mismatch, for example when the binary swap did not
+take effect. If either revision is unknown, the job is marked succeeded with an
+explicit "not verified" message. Interrupted self-deploy jobs without the marker,
+such as jobs run by a pre-ZDX-58 binary, keep the legacy
+`assumed succeeded after self-restart`; other interrupted jobs are marked failed.
+
+`/health` exposes `instance_id`, `started_at`, `build_revision`, `build_time`
+and `build_modified`. `build_modified` is usually true on obs-a because untracked
+`main`/`main.backup` live in the checkout, so it is informational only.
+
+### Reload token on obs-a
+
+`script/reload-config.sh` has no built-in token. It runs over SSH as a login
+shell, which does not inherit the service environment, so it uses
+`ZINO_DEPLOY_TOKEN` when exported and otherwise sources (in a subshell)
+`/etc/conf.d/zino-ci`, the root-owned `0600` OpenRC env file the service is started
+with. **`ZINO_DEPLOY_TOKEN` must be defined in `/etc/conf.d/zino-ci`** with the
+same value the running service uses. Otherwise every config reload fails with
+`ZINO_DEPLOY_TOKEN is not set`. The header is passed to curl on stdin so the
+token does not appear in process listings. `ZINO_CI_ENV_FILE` and `ZINO_CI_URL`
+override the file path and base URL.
 
 The former `.github/workflows/deploy.yml` callback was removed after the live
 poll-triggered deployment succeeded. GitHub Actions Terraform monitoring remains

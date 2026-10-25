@@ -639,6 +639,10 @@ targets:
       - "true"
     deploy_steps:
       - sh script/reload-config.sh
+    # When the zino-ci target restarts the service in the same job, the new
+    # process loads the new config; the reload is recorded as skipped instead
+    # of racing the restart (ZDX-58). Config-only pushes still reload.
+    satisfied_by_self_restart: true
 
   zino-ci:
     checkout: zino-ci-prod
@@ -658,11 +662,16 @@ targets:
       - PATH=/usr/local/go/bin:$PATH go build -o temp ./cmd/server
     deploy_steps:
       - sh script/deploy-self.sh
+    # Restarts the process running the job: runs last, and the replacement
+    # verifies the outcome on startup (PHASE0-SELF-DEPLOY.md, ZDX-58).
+    self_restart: true
     post_wait_http:
       - name: wait for zino-ci health
         method: GET
         url: http://127.0.0.1:8080/health
         expected_status: 200
+        # The pre-deploy process must not satisfy this check.
+        expect_json_changed: instance_id
         timeout_seconds: 120
         interval_seconds: 2
         request_timeout_seconds: 5

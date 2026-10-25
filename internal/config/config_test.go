@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -282,5 +283,70 @@ func TestCollectorEndpoint(t *testing.T) {
 				t.Fatalf("CollectorEndpoint() = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestCurrentConfigSelfRestartContract(t *testing.T) {
+	cfg, err := Load(filepath.Join("..", "..", "config.yml"))
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	self := cfg.Targets["zino-ci"]
+	if !self.SelfRestart || self.SatisfiedBySelfRestart {
+		t.Fatalf("zino-ci must be self_restart only: %+v", self)
+	}
+	if len(self.PostWaitHTTP) == 0 || self.PostWaitHTTP[0].ExpectJSONChanged != "instance_id" {
+		t.Fatalf("zino-ci health wait must require a new instance_id: %+v", self.PostWaitHTTP)
+	}
+	if reload := cfg.Targets["zino-ci-config"]; !reload.SatisfiedBySelfRestart || reload.SelfRestart {
+		t.Fatalf("zino-ci-config must be satisfied_by_self_restart: %+v", reload)
+	}
+}
+
+func TestSelfRestartValidation(t *testing.T) {
+	cfg, err := Load(filepath.Join("..", "..", "config.yml"))
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+
+	self := cfg.Targets["zino-ci"]
+	waits := append([]HTTPWait(nil), self.PostWaitHTTP...)
+	waits[0].ExpectJSONChanged = ""
+	self.PostWaitHTTP = waits
+	cfg.Targets["zino-ci"] = self
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "expect_json_changed is required for a self_restart target") {
+		t.Fatalf("self_restart wait without expect_json_changed: err = %v", err)
+	}
+
+	cfg, _ = Load(filepath.Join("..", "..", "config.yml"))
+	self = cfg.Targets["zino-ci"]
+	self.SelfRestart = false
+	cfg.Targets["zino-ci"] = self
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "targets.zino-ci-config.satisfied_by_self_restart requires a self_restart target") {
+		t.Fatalf("satisfied_by_self_restart without a restart target: err = %v", err)
+	}
+
+	cfg, _ = Load(filepath.Join("..", "..", "config.yml"))
+	reload := cfg.Targets["zino-ci-config"]
+	reload.Executor = "file-sync"
+	reload.SelfRestart = true
+	reload.Files = []FileSync{{Source: "a", Destination: "b"}}
+	cfg.Targets["zino-ci-config"] = reload
+	msg := ""
+	if err := cfg.Validate(); err != nil {
+		msg = err.Error()
+	}
+	if !strings.Contains(msg, "self_restart requires openrc-build or systemd-build") || !strings.Contains(msg, "cannot set both") {
+		t.Fatalf("invalid self_restart target: err = %q", msg)
+	}
+
+	cfg, _ = Load(filepath.Join("..", "..", "config.yml"))
+	hub := cfg.Targets["zinohub"]
+	pre := append([]HTTPWait(nil), hub.PreWaitHTTP...)
+	pre[0].ExpectJSONChanged = "instance_id"
+	hub.PreWaitHTTP = pre
+	cfg.Targets["zinohub"] = hub
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "expect_json_changed is only supported in post_wait_http") {
+		t.Fatalf("expect_json_changed on pre_wait_http: err = %v", err)
 	}
 }

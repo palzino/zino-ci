@@ -125,6 +125,17 @@ type Target struct {
 	PostWaitHTTP        []HTTPWait          `yaml:"post_wait_http"`
 	PostHTTP            []HTTPAction        `yaml:"post_http"`
 	ImageBuilds         []ImageBuild        `yaml:"image_builds"`
+	// SelfRestart marks a target whose deploy steps restart the zino-ci
+	// process that is running the job. The engine runs it last in the job and
+	// its post_wait_http checks must use expect_json_changed. The process
+	// that would answer an unchanged check is the one being replaced.
+	SelfRestart bool `yaml:"self_restart"`
+	// SatisfiedBySelfRestart marks a target (typically a config reload) whose
+	// effect is subsumed by restarting zino-ci. When a self_restart target on
+	// the same checkout reaches its deploy phase in the same job, this target
+	// is recorded as skipped instead of racing the restart. When no restart
+	// happens in the job, it runs normally.
+	SatisfiedBySelfRestart bool `yaml:"satisfied_by_self_restart"`
 }
 
 // ImageBuild builds one allowed Compose service on its checkout host, then
@@ -166,11 +177,16 @@ type HTTPAction struct {
 }
 
 type HTTPWait struct {
-	Name              string `yaml:"name"`
-	Method            string `yaml:"method"`
-	URL               string `yaml:"url"`
-	ExpectedStatus    int    `yaml:"expected_status"`
-	ExpectJSONBool    string `yaml:"expect_json_bool"`
+	Name           string `yaml:"name"`
+	Method         string `yaml:"method"`
+	URL            string `yaml:"url"`
+	ExpectedStatus int    `yaml:"expected_status"`
+	ExpectJSONBool string `yaml:"expect_json_bool"`
+	// ExpectJSONChanged names a top-level JSON field whose value is captured
+	// from the same URL before the target deploys. The wait then succeeds only
+	// once the field is present, non-empty and different, e.g. instance_id
+	// for a restarted service.
+	ExpectJSONChanged string `yaml:"expect_json_changed"`
 	TimeoutSeconds    int    `yaml:"timeout_seconds"`
 	IntervalSeconds   int    `yaml:"interval_seconds"`
 	RequestTimeoutSec int    `yaml:"request_timeout_seconds"`
@@ -489,6 +505,8 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	problems = append(problems, c.validateSelfRestart()...)
+
 	for name, group := range c.RolloutGroups {
 		if _, ok := c.Repos[group.Repo]; !ok {
 			problems = append(problems, fmt.Sprintf("rollout_groups.%s.repo references unknown repo %q", name, group.Repo))
@@ -642,6 +660,41 @@ func validateHTTPWaits(targetName, field string, waits []HTTPWait) []string {
 		}
 		if wait.RequestTimeoutSec < 0 {
 			problems = append(problems, prefix+".request_timeout_seconds must be positive")
+		}
+		if strings.TrimSpace(wait.ExpectJSONChanged) != "" && field != "post_wait_http" {
+			problems = append(problems, prefix+".expect_json_changed is only supported in post_wait_http")
+		}
+	}
+	return problems
+}
+
+// validateSelfRestart enforces the self-deploy contract (ZDX-58): a restart
+// target must not be satisfiable by the process it replaces, and a target
+// satisfied by a restart must have a restart to be satisfied by.
+func (c *Config) validateSelfRestart() []string {
+	var problems []string
+	restartCheckouts := map[string]bool{}
+	for _, target := range c.Targets {
+		if target.SelfRestart {
+			restartCheckouts[target.Checkout] = true
+		}
+	}
+	for name, target := range c.Targets {
+		if target.SelfRestart {
+			if target.Executor != "openrc-build" && target.Executor != "systemd-build" {
+				problems = append(problems, fmt.Sprintf("targets.%s.self_restart requires openrc-build or systemd-build", name))
+			}
+			if target.SatisfiedBySelfRestart {
+				problems = append(problems, fmt.Sprintf("targets.%s cannot set both self_restart and satisfied_by_self_restart", name))
+			}
+			for i, wait := range target.PostWaitHTTP {
+				if strings.TrimSpace(wait.ExpectJSONChanged) == "" {
+					problems = append(problems, fmt.Sprintf("targets.%s.post_wait_http[%d].expect_json_changed is required for a self_restart target; otherwise the process being replaced satisfies it", name, i))
+				}
+			}
+		}
+		if target.SatisfiedBySelfRestart && !target.SelfRestart && !restartCheckouts[target.Checkout] {
+			problems = append(problems, fmt.Sprintf("targets.%s.satisfied_by_self_restart requires a self_restart target on checkout %q", name, target.Checkout))
 		}
 	}
 	return problems
