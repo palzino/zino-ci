@@ -79,9 +79,10 @@ func TestTeeHandlerLevels(t *testing.T) {
 	}
 }
 
-// This copy has no metric view: the unit-"s" histogram buckets come from the
-// instruments' WithExplicitBucketBoundaries, and OTel's default buckets never
-// apply to them.
+// The instruments still declare their own second-scale boundaries. Since the
+// package now also applies DurationSecondsView, this exercises the instrument
+// declaration under a provider that has no view, so a regression in either
+// half is visible: see TestMeterProviderAppliesDurationSecondsView for the view.
 func TestJobDurationBucketsComeFromTheInstrument(t *testing.T) {
 	reader := sdkmetric.NewManualReader()
 	prevProvider := otel.GetMeterProvider()

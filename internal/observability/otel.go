@@ -91,14 +91,21 @@ func setupMeterProvider(ctx context.Context, res *resource.Resource, endpoint st
 		return fmt.Errorf("create metric exporter: %w", err)
 	}
 
-	meterProvider = sdkmetric.NewMeterProvider(
-		sdkmetric.WithResource(res),
-		sdkmetric.WithReader(sdkmetric.NewPeriodicReader(metricExporter,
-			sdkmetric.WithInterval(15*time.Second),
-		)),
-	)
+	meterProvider = newMeterProvider(res,
+		sdkmetric.NewPeriodicReader(metricExporter, sdkmetric.WithInterval(15*time.Second)))
 	otel.SetMeterProvider(meterProvider)
 	return nil
+}
+
+// newMeterProvider wires the resource, the given reader and the duration view.
+// Factored out so a test can prove the view is applied, which is the wiring
+// this package silently lacked until otelpgx emitted a unit-"s" histogram.
+func newMeterProvider(res *resource.Resource, reader sdkmetric.Reader) *sdkmetric.MeterProvider {
+	return sdkmetric.NewMeterProvider(
+		sdkmetric.WithResource(res),
+		sdkmetric.WithReader(reader),
+		sdkmetric.WithView(DurationSecondsView()),
+	)
 }
 
 func ShutdownOTel(ctx context.Context) error {
