@@ -1,12 +1,10 @@
+// Copied from zinohub/internal/observability @ dbdf16fcdbc31f2db4dc1c2be735a1706bd70aba. Port changes upstream and copy; do not edit in place.
 package observability
 
 import (
 	"context"
 	"fmt"
 	"log"
-	"net/url"
-	"os"
-	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -30,9 +28,15 @@ const (
 	MeterName    = "zino-ci"
 )
 
+// InitOTel sets global trace and metric providers. Empty collector skips export
+// so a boot without the collector still runs; deploy sets OTEL_EXPORTER_OTLP_ENDPOINT.
 func InitOTel(serviceName, serviceVersion, environment, collectorEndpoint string, sampleRate float64) error {
+	if collectorEndpoint == "" {
+		log.Printf("ERROR: OpenTelemetry export disabled: no collector endpoint set (set OTEL_EXPORTER_OTLP_ENDPOINT); traces, metrics and logs will not be exported")
+		return nil
+	}
+
 	ctx := context.Background()
-	collectorEndpoint = resolveCollectorEndpoint(collectorEndpoint)
 
 	res, err := newResource(ctx, serviceName, serviceVersion, environment)
 	if err != nil {
@@ -113,25 +117,4 @@ func ShutdownOTel(ctx context.Context) error {
 		return fmt.Errorf("otel shutdown errors: %v", errs)
 	}
 	return nil
-}
-
-// resolveCollectorEndpoint prefers OTEL_EXPORTER_OTLP_ENDPOINT when set.
-func resolveCollectorEndpoint(configured string) string {
-	if ep := strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")); ep != "" {
-		return normalizeOTLPEndpoint(ep)
-	}
-	return configured
-}
-
-func normalizeOTLPEndpoint(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return raw
-	}
-
-	if u, err := url.Parse(raw); err == nil && u.Host != "" {
-		return u.Host
-	}
-
-	return strings.TrimPrefix(strings.TrimPrefix(raw, "https://"), "http://")
 }

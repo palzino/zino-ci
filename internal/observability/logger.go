@@ -1,3 +1,4 @@
+// Copied from zinohub/internal/observability @ dbdf16fcdbc31f2db4dc1c2be735a1706bd70aba. Port changes upstream and copy; do not edit in place.
 package observability
 
 import (
@@ -76,8 +77,22 @@ func (h *minLevelHandler) WithGroup(name string) slog.Handler {
 	return &minLevelHandler{handler: h.handler.WithGroup(name), minLevel: h.minLevel}
 }
 
-// InitLogger initializes a slog logger that exports to OpenTelemetry and stderr.
+// InitLogger tees slog to stderr and, when a collector is set, OTel logs.
 func InitLogger(serviceName, serviceVersion, environment, collectorEndpoint string) (*slog.Logger, error) {
+	textHandler := slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
+		Level:     slog.LevelInfo,
+		AddSource: true,
+	})
+	base := slog.New(textHandler).With(
+		"service", serviceName,
+		"version", serviceVersion,
+		"environment", environment,
+	)
+	if collectorEndpoint == "" {
+		log.Printf("ERROR: OTLP log export disabled: no collector endpoint set (set OTEL_EXPORTER_OTLP_ENDPOINT); logs are stderr-only")
+		return base, nil
+	}
+
 	ctx := context.Background()
 
 	res, err := newResource(ctx, serviceName, serviceVersion, environment)
@@ -85,7 +100,6 @@ func InitLogger(serviceName, serviceVersion, environment, collectorEndpoint stri
 		return nil, fmt.Errorf("create resource: %w", err)
 	}
 
-	collectorEndpoint = resolveCollectorEndpoint(collectorEndpoint)
 	logExporter, err := otlploghttp.New(ctx,
 		otlploghttp.WithEndpoint(collectorEndpoint),
 		otlploghttp.WithInsecure(),
@@ -110,10 +124,6 @@ func InitLogger(serviceName, serviceVersion, environment, collectorEndpoint stri
 		),
 		minLevel: slog.LevelDebug,
 	}
-	textHandler := slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
-		Level:     slog.LevelInfo,
-		AddSource: true,
-	})
 
 	logger := slog.New(&teeHandler{handlers: []slog.Handler{otelHandler, textHandler}})
 	logger = logger.With(

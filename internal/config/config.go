@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -236,16 +237,33 @@ func (c *Config) WebhookTokenMatches(headerValue, token string) bool {
 	return prefix != "" && headerValue == prefix+" "+token
 }
 
+// CollectorEndpoint resolves the OTLP HTTP endpoint. OTEL_EXPORTER_OTLP_ENDPOINT
+// is the spec-standard name and wins; OTEL_COLLECTOR_ENDPOINT is the legacy alias
+// kept for existing deploys, and the YAML otel_collector_host/port is the last
+// resort. Empty means OTel export is disabled.
 func (o ObservabilityConfig) CollectorEndpoint() string {
+	for _, key := range []string{"OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_COLLECTOR_ENDPOINT"} {
+		if ep := strings.TrimSpace(os.Getenv(key)); ep != "" {
+			return normalizeOTLPEndpoint(ep)
+		}
+	}
 	host := strings.TrimSpace(o.OTelCollectorHost)
-	port := strings.TrimSpace(o.OTelCollectorPort)
 	if host == "" {
-		host = "localhost"
+		return ""
 	}
-	if port == "" {
-		port = "4319"
-	}
+	port := cmp.Or(strings.TrimSpace(o.OTelCollectorPort), "4319")
 	return host + ":" + port
+}
+
+// normalizeOTLPEndpoint accepts a host:port or a full URL and returns host:port.
+// Exporters append their own /v1/<signal> path, so any path suffix is dropped.
+func normalizeOTLPEndpoint(raw string) string {
+	raw = strings.TrimSpace(raw)
+	raw = strings.TrimPrefix(strings.TrimPrefix(raw, "https://"), "http://")
+	if i := strings.IndexByte(raw, '/'); i >= 0 {
+		raw = raw[:i]
+	}
+	return raw
 }
 
 func (c *Config) applyDefaults() {
@@ -266,12 +284,6 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Observability.Environment == "" {
 		c.Observability.Environment = "prod"
-	}
-	if c.Observability.OTelCollectorHost == "" {
-		c.Observability.OTelCollectorHost = "localhost"
-	}
-	if c.Observability.OTelCollectorPort == "" {
-		c.Observability.OTelCollectorPort = "4319"
 	}
 	if c.Observability.TraceSampleRate == 0 {
 		c.Observability.TraceSampleRate = 1.0
