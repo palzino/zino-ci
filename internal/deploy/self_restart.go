@@ -15,7 +15,8 @@ import (
 	"zino-ci/internal/logger"
 )
 
-// Self-restart ordering (ZDX-58).
+// Self-restart ordering (ZDX-58). PHASE0-SELF-DEPLOY.md lists the job steps
+// this produces as an operator sees them.
 //
 // A self_restart target's deploy steps restart the zino-ci process that is
 // executing the job. Nothing scheduled after that point runs in this process:

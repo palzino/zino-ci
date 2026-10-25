@@ -642,6 +642,7 @@ targets:
     # When the zino-ci target restarts the service in the same job, the new
     # process loads the new config; the reload is recorded as skipped instead
     # of racing the restart (ZDX-58). Config-only pushes still reload.
+    # The job steps an operator sees are listed in PHASE0-SELF-DEPLOY.md.
     satisfied_by_self_restart: true
 
   zino-ci:
