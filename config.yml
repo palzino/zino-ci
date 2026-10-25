@@ -323,31 +323,6 @@ targets:
         expected_status: 200
         timeout_seconds: 10
 
-  x-downloader-api:
-    checkout: zinohub-alpine
-    executor: openrc-build
-    service: download-api-go
-    workdir: /root/zinohub/stack/downloading/x-downloader-api
-    allowed_refs:
-      - main-release
-    watch_paths:
-      - stack/downloading/x-downloader-api/**
-    ignore_paths:
-      - "**/*.md"
-    build_steps:
-      - go build -o temp .
-    service_control:
-      stop: service download-api-go stop
-      start: service download-api-go start
-      stop_recovery:
-        enabled: true
-        restart: service download-api-go restart
-        sleep_seconds: 3
-        max_attempts: 1
-    deploy_steps:
-      - mv main main.backup
-      - mv temp main
-
   broker-api:
     checkout: zinohub-ubuntu
     executor: systemd-build
@@ -736,7 +711,6 @@ rollout_groups:
     ref: main-release
     targets:
       - zinohub
-      - x-downloader-api
       - broker-api
       - completed-download-script
 

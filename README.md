@@ -59,7 +59,7 @@ For each target:
 2. At least one changed path must match **at least one** `watch_paths` pattern.
 3. That path must **not** match any `ignore_paths` pattern (ignored paths do not count as a match).
 
-If multiple paths change, **any** qualifying path is enough to include the target. Multiple targets can match a single push (for example ZinoHub changes under both `zinohub/**` and `stack/downloading/x-downloader-api/**` can trigger two binaries on the same or different checkouts).
+If multiple paths change, **any** qualifying path is enough to include the target. Multiple targets can match a single push (for example ZinoHub changes under both `zinohub/**` and `stack/downloading/download-webhook-api/**` trigger `zinohub` on the Alpine checkout and `broker-api` on the Ubuntu checkout in one job).
 
 ### Path pattern syntax
 
@@ -422,7 +422,6 @@ rollout_groups:
     ref: main
     targets:
       - zinohub
-      - x-downloader-api
       - broker-api
       - completed-download-script
 ```
@@ -504,7 +503,7 @@ curl -X POST http://localhost:8080/webhooks/gitea \
   -H 'Authorization: Bearer replace-me' \
   -H 'Content-Type: application/json' \
   -d '{
-    "ref": "refs/heads/main",
+    "ref": "refs/heads/main-release",
     "before": "1111111111111111111111111111111111111111",
     "after": "2222222222222222222222222222222222222222",
     "repository": {
@@ -514,7 +513,7 @@ curl -X POST http://localhost:8080/webhooks/gitea \
     "commits": [
       {
         "modified": [
-          "stack/downloading/x-downloader-api/main.go"
+          "zinohub/main.go"
         ]
       }
     ]
