@@ -239,7 +239,9 @@ GROUP BY status, reject_kind`, scopeArgs...)
 		return counts, fmt.Errorf("iterate job status counts: %w", err)
 	}
 
-	repoRows, err := s.db.QueryContext(ctx, `SELECT DISTINCT repo FROM jobs`+scope+` ORDER BY repo`, scopeArgs...)
+	// Repository choices stay global so operators can switch directly between
+	// repos even when the current filters match no jobs.
+	repoRows, err := s.db.QueryContext(ctx, `SELECT DISTINCT repo FROM jobs ORDER BY repo`)
 	if err != nil {
 		return counts, fmt.Errorf("list job repos: %w", err)
 	}

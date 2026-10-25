@@ -139,9 +139,10 @@ type SummaryQuery struct {
 }
 
 // SummaryCounts aggregates the job history for dashboard counters. All,
-// ByStatus, HiddenGating, and Repos cover the repo/ref scope and ignore the
-// status filter; Matching applies the query's status filter and gating
-// visibility rule and is the pagination denominator.
+// ByStatus, and HiddenGating cover the repo/ref scope and ignore the status
+// filter. Repos lists every repository regardless of filters. Matching applies
+// the query's status filter and gating visibility rule and is the pagination
+// denominator.
 type SummaryCounts struct {
 	All          int
 	ByStatus     map[string]int

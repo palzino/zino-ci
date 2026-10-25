@@ -461,7 +461,7 @@ func TestDashboardAppliesCookieFilters(t *testing.T) {
 		rec := httptest.NewRecorder()
 		server.Handler().ServeHTTP(rec, req)
 		body := rec.Body.String()
-		if !strings.Contains(body, "ZinoHub") || strings.Contains(body, ">obs<") {
+		if !strings.Contains(body, "ZinoHub") || strings.Contains(body, "<td>obs</td>") {
 			t.Fatalf("repo filter not applied: %s", body)
 		}
 		if !strings.Contains(body, "showing 1–2 of 2") {
@@ -708,4 +708,36 @@ func TestJobDetailBannersAndTargetOutcomes(t *testing.T) {
 			t.Fatalf("detail cookies not applied: %s", body)
 		}
 	})
+}
+
+func TestRepoDropdownKeepsOtherReposWhenFiltered(t *testing.T) {
+	server, store := newDashboardServer(t)
+	for _, j := range []jobs.Job{
+		{Repo: "alpha", Ref: "main", Status: jobs.StatusSucceeded},
+		{Repo: "beta", Ref: "feature", Status: jobs.StatusRejected, RejectKind: jobs.RejectKindBranchGating},
+	} {
+		if _, err := store.Create(t.Context(), j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, selected := range []string{"alpha", "beta"} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("Cookie", "zino_prefs=repo="+selected+"|ref=main|status=failed")
+		rec := httptest.NewRecorder()
+		server.Handler().ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatal(rec.Body.String())
+		}
+		html := rec.Body.String()
+		for _, repo := range []string{"alpha", "beta"} {
+			option := `<option value="` + repo + `"`
+			if repo == selected {
+				option += ` selected`
+			}
+			option += `>` + repo + `</option>`
+			if !strings.Contains(html, option) {
+				t.Fatalf("selected %s: missing option %s", selected, option)
+			}
+		}
+	}
 }

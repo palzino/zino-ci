@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -199,8 +200,8 @@ func TestPostgresOutcomesRoundTripAndSummaries(t *testing.T) {
 	if counts.All != 2 || counts.HiddenGating != 1 || counts.Matching != 1 {
 		t.Fatalf("counts = %+v, want All=2 HiddenGating=1 Matching=1", counts)
 	}
-	if len(counts.Repos) != 1 || counts.Repos[0] != repo {
-		t.Fatalf("Repos = %v, want only %q", counts.Repos, repo)
+	if !slices.Contains(counts.Repos, repo) {
+		t.Fatalf("Repos = %v, missing %q", counts.Repos, repo)
 	}
 }
 

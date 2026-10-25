@@ -93,13 +93,13 @@ func (s *MemoryStore) SummaryCounts(_ context.Context, query SummaryQuery) (Summ
 	defer s.mu.RUnlock()
 
 	for _, job := range s.jobs {
+		repos[job.Repo] = struct{}{}
 		if scoped(job) {
 			counts.All++
 			counts.ByStatus[string(job.Status)]++
 			if job.RejectionKind() == RejectKindBranchGating {
 				counts.HiddenGating++
 			}
-			repos[job.Repo] = struct{}{}
 		}
 		if matches(job) {
 			counts.Matching++

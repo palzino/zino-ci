@@ -249,7 +249,7 @@ func TestMemoryStoreSummaryCounts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SummaryCounts() error = %v", err)
 	}
-	if filtered.All != 2 || filtered.Matching != 1 || len(filtered.Repos) != 1 {
+	if filtered.All != 2 || filtered.Matching != 1 || len(filtered.Repos) != 2 {
 		t.Fatalf("scoped counts = %+v", filtered)
 	}
 }
