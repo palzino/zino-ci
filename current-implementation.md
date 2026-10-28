@@ -221,7 +221,7 @@ As of today, the config models:
 - `external-docker-host` at `192.168.1.16`
 - `alpine-zinohub` at `192.168.0.33`
 - `ubuntu-qbit` at `192.168.2.10`
-- `nginx` at `192.168.1.246`
+- `nginx` at `192.168.0.246`
 - `obs-a` at `192.168.0.243`
 
 ### Repos

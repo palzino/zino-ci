@@ -25,7 +25,7 @@ The shape is clearer now:
 - `192.168.1.16` appears to be an Alpine box running Docker Compose workloads
 - `192.168.0.33` is an Alpine host
 - `192.168.2.10` is an Ubuntu host
-- `192.168.1.246` is the Nginx proxy host, with configs stored in a Gitea repo
+- `192.168.0.246` is the Nginx proxy host, with configs stored in a Gitea repo
 - `192.168.0.243` runs the `obs` Docker Compose stack and is GitOps-managed
 
 I am assuming `192.168.1.16` is correct and that `192.2168.1.16` was a typo.
@@ -153,7 +153,7 @@ This keeps `obs` repo-driven without pretending it already has a real GitOps con
 
 ## Nginx is another special case
 
-The Nginx host on `192.168.1.246` is also different from the basic Docker/systemd/OpenRC targets.
+The Nginx host on `192.168.0.246` is also different from the basic Docker/systemd/OpenRC targets.
 
 The current flow is roughly:
 
@@ -179,7 +179,7 @@ Minimum checks before any automated `certbot` flow:
 
 - repo working tree is clean before starting
 - requested domain is explicitly allowed for that target
-- DNS already points at `192.168.1.246`
+- DNS already points at `192.168.0.246`
 - `nginx -t` passes before reload
 - only expected files are committed back to Git
 
@@ -219,7 +219,7 @@ hosts:
     capabilities: [systemd, docker, script]
 
   proxy-a:
-    address: 192.168.1.246
+    address: 192.168.0.246
     transport: ssh
     user: root
     capabilities: [nginx, certbot, git]

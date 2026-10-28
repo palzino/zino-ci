@@ -150,7 +150,7 @@ func TestNginxCertificateDomains(t *testing.T) {
 	}{
 		{"new aliases", "server_name new.palvir.dev www.palvir.dev; # comment\nserver_name new.palvir.dev;", []string{"new.palvir.dev", "www.palvir.dev"}, false},
 		{"installed", "server_name old.palvir.dev; ssl_certificate /cert;", nil, false},
-		{"default", "server_name _ 192.168.1.246;", nil, false},
+		{"default", "server_name _ 192.168.0.246;", nil, false},
 		{"comments", "# server_name ignored.example.org;\nserver_name new.palvir.dev; # ssl_certificate /fake;", []string{"new.palvir.dev"}, false},
 		{"multiline", "server_name\n new.palvir.dev\n www.palvir.dev;", []string{"new.palvir.dev", "www.palvir.dev"}, false},
 		{"other zone", "server_name new.example.org;", nil, true},

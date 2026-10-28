@@ -50,7 +50,7 @@ hosts:
     capabilities: [git, systemd, script]
 
   nginx:
-    address: 192.168.1.246
+    address: 192.168.0.246
     transport: ssh
     user: root
     capabilities: [git, nginx, certbot]
