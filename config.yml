@@ -61,6 +61,13 @@ hosts:
     user: root
     capabilities: [git, docker-compose, openrc, script]
 
+
+  fedora-encoder:
+    address: 192.168.0.22
+    transport: ssh
+    user: nino
+    capabilities: [git, systemd, script]
+
   internal-docker-host:
     address: 192.168.0.145
     transport: ssh
@@ -145,6 +152,21 @@ checkouts:
     repo: zinohub
     host: ubuntu-qbit-dev
     cwd: /home/nino/ZinoHub
+
+  zinoencoder-prod:
+    repo: zinohub
+    host: fedora-encoder
+    cwd: /home/nino/Zinohub
+
+  zinoencoder-uat:
+    repo: zinohub
+    host: fedora-encoder
+    cwd: /home/nino/uat/Zinohub
+
+  zinoencoder-dev:
+    repo: zinohub
+    host: fedora-encoder
+    cwd: /home/nino/dev/Zinohub
 
   nginx-proxy:
     repo: nginx-config
@@ -715,12 +737,91 @@ targets:
       - docker-compose down
       - docker-compose up -d
 
+    zinoencoder:
+      checkout: zinoencoder-prod
+      executor: systemd-build
+      service: zinoencoder.service
+      workdir: /home/nino/Zinohub/stack/transcoding/zinoencoder
+      allowed_refs:
+        - main-release
+      watch_paths:
+        - stack/transcoding/zinoencoder/**
+      ignore_paths:
+        - "**/*.md"
+        - stack/transcoding/zinoencoder/deploy/*.service.example
+      build_steps:
+        - go build -o temp ./cmd/zinoencoder
+      deploy_steps:
+        - sudo install -m 0755 temp /usr/local/bin/zinoencoder
+        - sudo systemctl enable zinoencoder.service
+      service_control:
+        stop: sudo systemctl stop zinoencoder.service
+        start: sudo systemctl start zinoencoder.service
+      post_wait_http:
+        - name: wait for zinoencoder health
+          method: GET
+          url: http://192.168.0.22:8096/healthz
+          expected_status: 200
+
+    zinoencoder-uat:
+      checkout: zinoencoder-uat
+      executor: systemd-build
+      service: zinoencoder-uat.service
+      workdir: /home/nino/uat/Zinohub/stack/transcoding/zinoencoder
+      allowed_refs:
+        - uat
+      watch_paths:
+        - stack/transcoding/zinoencoder/**
+      ignore_paths:
+        - "**/*.md"
+        - stack/transcoding/zinoencoder/deploy/*.service.example
+      build_steps:
+        - go build -o temp ./cmd/zinoencoder
+      deploy_steps:
+        - sudo install -m 0755 temp /usr/local/bin/zinoencoder-uat
+        - sudo systemctl enable zinoencoder-uat.service
+      service_control:
+        stop: sudo systemctl stop zinoencoder-uat.service
+        start: sudo systemctl start zinoencoder-uat.service
+      post_wait_http:
+        - name: wait for zinoencoder-uat health
+          method: GET
+          url: http://192.168.0.22:8095/healthz
+          expected_status: 200
+
+    zinoencoder-dev:
+      checkout: zinoencoder-dev
+      executor: systemd-build
+      service: zinoencoder-dev.service
+      workdir: /home/nino/dev/Zinohub/stack/transcoding/zinoencoder
+      allowed_refs:
+        - dev
+      watch_paths:
+        - stack/transcoding/zinoencoder/**
+      ignore_paths:
+        - "**/*.md"
+        - stack/transcoding/zinoencoder/deploy/*.service.example
+      build_steps:
+        - go build -o temp ./cmd/zinoencoder
+      deploy_steps:
+        - sudo install -m 0755 temp /usr/local/bin/zinoencoder-dev
+        - sudo systemctl enable zinoencoder-dev.service
+      service_control:
+        stop: sudo systemctl stop zinoencoder-dev.service
+        start: sudo systemctl start zinoencoder-dev.service
+      post_wait_http:
+        - name: wait for zinoencoder-dev health
+          method: GET
+          url: http://192.168.0.22:8094/healthz
+          expected_status: 200
+
 rollout_groups:
   zinohub-main:
     repo: zinohub
     ref: main-release
     targets:
       - zinohub
+      - zinoencoder
       - broker-api
       - completed-download-script
 
@@ -729,6 +830,7 @@ rollout_groups:
     ref: dev
     targets:
       - zinohub-dev
+      - zinoencoder-dev
       - broker-api-dev
       - completed-download-script-dev
 
@@ -737,6 +839,7 @@ rollout_groups:
     ref: uat
     targets:
       - zinohub-uat
+      - zinoencoder-uat
       - broker-api-uat
 
   zino-ci-main:
